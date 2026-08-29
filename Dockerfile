@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 ARG CLOUDFLARED_REPO_URL=https://pkg.cloudflare.com/cloudflared
 ARG CLOUDFLARED_DIST=jammy
 
-# Install dependencies and Go 1.25
+# Install dependencies and Go 1.26 (whatsmeow 2026-08-28 requires go >= 1.26)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
     tar \
@@ -28,9 +28,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && cloudflared --version \
     && rm -rf /var/lib/apt/lists/*
 
-RUN wget https://go.dev/dl/go1.25.0.linux-amd64.tar.gz \
-    && tar -C /usr/local -xzf go1.25.0.linux-amd64.tar.gz \
-    && rm go1.25.0.linux-amd64.tar.gz
+RUN wget https://go.dev/dl/go1.26.7.linux-amd64.tar.gz \
+    && tar -C /usr/local -xzf go1.26.7.linux-amd64.tar.gz \
+    && rm go1.26.7.linux-amd64.tar.gz
 
 ENV PATH="/usr/local/go/bin:${PATH}"
 ENV DISABLE_TELEMETRY=1
