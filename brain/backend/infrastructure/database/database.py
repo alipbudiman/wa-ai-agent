@@ -113,6 +113,10 @@ class MongoDB:
     MONGO_CHECKPOINT_COLLECTION = os.getenv('MONGODB_CHECKPOINT_COLLECTION', 'checkpoints')
     MONGO_CHECKPOINT_WRITES_COLLECTION = os.getenv('MONGODB_CHECKPOINT_WRITES_COLLECTION', 'checkpoint_writes')
     MONGO_MANAGER_BOT_CONFIG_COLLECTION = 'manager_bot_config'
+    # Go-side Manager Access Dashboard allowlist (same database, maintained
+    # by the wa-agent dashboard); the brain treats it as a second,
+    # read-only source of admin identity.
+    MONGO_MANAGER_ACCESS_COLLECTION = 'manager_access'
     MONGO_TEMPLATE_MSG_COLLECTION = 'tmp_messages'
     MONGO_LOG_SYSTEM_COLLECTION = 'log_system'
     MONGO_USER_INPUT_HISTORY_COLLECTION = 'input_history'

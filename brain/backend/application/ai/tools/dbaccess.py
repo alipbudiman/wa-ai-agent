@@ -2,6 +2,7 @@ from PIL import ImageFile
 from typing import Optional
 import logging
 import re
+import time
 from datetime import datetime
 from typing import Any, List
 
@@ -397,9 +398,20 @@ Session Resume (IMPORTANT):
         return re.sub(r"\D", "", str(number or ""))
 
     def is_admin(self, number: Any) -> bool:
-        """Check whether a sender number/JID belongs to the configured admin list.
+        """Check whether a sender number/JID is an authorized admin.
 
-        Both the candidate and every stored admin number go through
+        Authorization is resolved SERVER-SIDE from the sender's WhatsApp
+        identity only — never from anything the user types. Two allowlists
+        are consulted, either one is sufficient:
+
+        1. the brain admins list (``manager_bot_config`` doc
+           ``parameter="admins"``, e.g. escalation contacts);
+        2. the Go-side Manager Access Dashboard allowlist (``manager_access``
+           collection) — the access list the bot owner manages from the
+           dashboard — while the entry is not expired (mirrors Go
+           ``CheckAccess`` semantics; expired entries simply deny).
+
+        Both the candidate and every stored number go through
         _normalize_admin_number so formatting differences (JID suffix, "+"
         prefix, dashes, spaces) never cause a false denial.
 
@@ -416,7 +428,10 @@ Session Resume (IMPORTANT):
                 self._normalize_admin_number(admin.number)
                 for admin in self.get_admins_data().numbers
             }
-            return candidate in admin_numbers
+            if candidate in admin_numbers:
+                return True
+
+            return self._is_manager_access_member(candidate)
         except Exception as exc:
             logger.error(
                 "Admin check failed for number=%r; denying access: %s",
@@ -424,6 +439,26 @@ Session Resume (IMPORTANT):
                 exc,
             )
             return False
+
+    def _is_manager_access_member(self, candidate: str) -> bool:
+        """Whether ``candidate`` (normalized digits) holds a live Manager
+        Access (dashboard) entry.
+
+        Read-only against the Go-managed ``manager_access`` collection: the
+        Go side lazily deletes expired rows; the brain just denies on them
+        and never mutates the collection. Fail-closed is provided by the
+        caller's try/except (an outage here denies).
+        """
+        access_collection = self.db.get_collection(MongoDB.MONGO_MANAGER_ACCESS_COLLECTION)
+        now_ts = time.time()
+        for row in access_collection.find({}, {"number": 1, "expired_at": 1}):
+            if self._normalize_admin_number(row.get("number")) != candidate:
+                continue
+            expired_at = row.get("expired_at")
+            if not isinstance(expired_at, (int, float)) or expired_at <= now_ts:
+                return False  # expired (or malformed) entry: deny
+            return True
+        return False
 
     def set_admins_data(self, numbers: List[AdminData]) -> bool:
         """Add or update admin users in the database, deduplicated by number."""

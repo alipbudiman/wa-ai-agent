@@ -286,3 +286,82 @@ func (h *Agents) groupMessageAddressesBot(v *events.Message) bool {
 
 	return false
 }
+
+// botMentionLabels returns the text labels a group mention of this bot can
+// render as in the raw message text, longest first. The group UI inserts the
+// tag as "@<saved name>" (configured name or contact name) or, in
+// LID-addressed groups, as a bare "@<lid digits>" token.
+func (h *Agents) botMentionLabels(ctx context.Context) []string {
+	labels := make([]string, 0, 6)
+	addLabel := func(label string) {
+		label = strings.TrimSpace(label)
+		if label != "" && !slices.Contains(labels, label) {
+			labels = append(labels, label)
+		}
+	}
+
+	if name := strings.TrimSpace(h.config.BotInfo.Name); name != "" {
+		addLabel(name)
+	}
+
+	if h.waclient != nil {
+		if botJID, err := h.resolveBotJID(); err == nil && !botJID.IsEmpty() {
+			primary := botJID.ToNonAD()
+			addLabel(primary.User) // phone-number digits form
+			if alt, err := h.waclient.GetAltJID(ctx, primary); err == nil && !alt.IsEmpty() {
+				addLabel(alt.ToNonAD().User) // LID digits form
+			}
+			// The mention usually renders the bot's SAVED contact name, which
+			// can differ from the configured name; try to resolve it too.
+			if contact, err := h.waclient.GetContact(ctx, primary.String()); err == nil {
+				addLabel(contact.FullName)
+				addLabel(contact.PushName)
+				addLabel(contact.BusinessName)
+				addLabel(contact.FirstName)
+			}
+		}
+	}
+
+	// Longest first so a full multi-word name always wins over a shorter
+	// label that happens to share its prefix.
+	slices.SortFunc(labels, func(a, b string) int { return len(b) - len(a) })
+	return labels
+}
+
+// stripBotMentionPrefix removes the bot's own leading mention tag from a
+// group message so only the user's text is forwarded to the AI brain.
+// Without this, the brain receives "@Nexus Bot 1 hallo" and misreads the
+// bot's own tag as a send target (parking an on-hold message to the bot's
+// LID) instead of treating "hallo" as plain user input.
+//
+// Only a prefix matching one of the bot's own labels (name or digits) is
+// removed; a leading mention of another participant is preserved untouched,
+// and DM text is never modified.
+func (h *Agents) stripBotMentionPrefix(v *events.Message, text string) string {
+	if v == nil || text == "" || v.Info.Chat.Server != types.GroupServer {
+		return text
+	}
+
+	trimmed := strings.TrimLeft(text, " \t\r\n")
+	if !strings.HasPrefix(trimmed, "@") {
+		return text
+	}
+
+	for _, label := range h.botMentionLabels(context.Background()) {
+		if label == "" {
+			continue
+		}
+		prefix := "@" + label
+		if len(trimmed) < len(prefix) {
+			continue
+		}
+		if strings.EqualFold(trimmed[:len(prefix)], prefix) {
+			// Drop separators (colon/comma/dot/dash) the sender may have
+			// typed straight after the tag: "@bot: hallo".
+			rest := strings.TrimLeft(trimmed[len(prefix):], " \t\r\n:,.-")
+			return strings.TrimLeft(rest, " \t\r\n")
+		}
+	}
+
+	return text
+}

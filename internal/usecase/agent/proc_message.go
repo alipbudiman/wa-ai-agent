@@ -123,7 +123,24 @@ func (h *Agents) procTextMessage(v *events.Message, text string) {
 		return
 	}
 
-	h.ChatHandler(v, text)
+	// Strip the bot's own mention tag (rendered as "@<bot name>" or a bare
+	// LID token) so the brain receives only the user's text. Otherwise the
+	// brain reads the tag itself as a send-target and parks an on-hold
+	// message addressed to the bot's LID instead of answering the user.
+	cleanedText := h.stripBotMentionPrefix(v, text)
+	if strings.TrimSpace(cleanedText) == "" {
+		// Bare "@bot" ping with no message: nothing to ask the brain, reply
+		// with a short usage hint instead of forwarding an empty prompt.
+		log.Printf("group message from %s was a bare bot mention; replying with usage hint", v.Info.Chat.String())
+		if err := h.waclient.SendText(context.Background(), v.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String("You mentioned me, but there is no message after the mention. Please type your message after @mentioning me."),
+		}); err != nil {
+			log.Printf("failed to send bare-mention hint: %v", err)
+		}
+		return
+	}
+
+	h.ChatHandler(v, cleanedText)
 }
 
 func parseContactVCard(vcard string) (*ContactVCardInfo, error) {
