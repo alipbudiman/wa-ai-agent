@@ -120,11 +120,43 @@ class MongoDB:
     CATALOG_COLLECTION = "catalog"
     ESCALATION_LOG_COLLECTION = "escalation_log"
     SCORING_COLLECTION = "scoring"
+    # scheduled-tasks feature collections (see backend.application.ai.scheduler)
+    SCHEDULED_TASKS_COLLECTION = "scheduled_tasks"
+    SCHEDULED_TASK_RUNS_COLLECTION = "scheduled_task_runs"
+    SCHEDULED_RUN_TTL_SECONDS = int(os.getenv('SCHEDULED_RUN_TTL_SECONDS', (3600 * 24) * 30))
 
     @classmethod
     def escalation_ttl_index(cls):
         collection = cls.get_collection(cls.ESCALATION_LOG_COLLECTION)
         collection.create_index("created_at", expireAfterSeconds=cls.MONGO_ESCALATION_LOG_TTL)
+
+
+    @classmethod
+    def scheduler_indexes(cls):
+        """Indexes for the scheduled-tasks collections.
+
+        - tasks: due-scan index over (next_run_at_utc, enabled).
+        - runs: UNIQUE (task_id, scheduled_for_utc, attempt) — the
+          idempotency guarantee that makes a retried run insert after a
+          crash fail as a duplicate instead of double-firing.
+        - runs: TTL on finished_at_utc expiring run history after
+          SCHEDULED_RUN_TTL_SECONDS. A running run has no finished_at_utc
+          yet, so the TTL sweep can never reap it mid-run.
+        """
+        tasks = cls.get_collection(cls.SCHEDULED_TASKS_COLLECTION)
+        tasks.create_index([("next_run_at_utc", 1), ("enabled", 1)])
+
+        runs = cls.get_collection(cls.SCHEDULED_TASK_RUNS_COLLECTION)
+        runs.create_index(
+            [("task_id", 1), ("scheduled_for_utc", 1), ("attempt", 1)],
+            unique=True,
+            name="task_scheduled_attempt_unique",
+        )
+        runs.create_index(
+            "finished_at_utc",
+            expireAfterSeconds=cls.SCHEDULED_RUN_TTL_SECONDS,
+            name="finished_at_ttl",
+        )
         
     
     @classmethod

@@ -1,6 +1,7 @@
 from PIL import ImageFile
 from typing import Optional
 import logging
+import re
 from datetime import datetime
 from typing import Any, List
 
@@ -364,7 +365,66 @@ Session Resume (IMPORTANT):
 
         return output
 
-    
+    @staticmethod
+    def _normalize_admin_number(number: Any) -> str:
+        """Normalize a phone number or WhatsApp JID for admin-list comparison.
+
+        Defensive and never raises:
+        - Trim whitespace from the string form of the input.
+        - Drop any "@suffix" resource part ("...@s.whatsapp.net", "...@lid").
+        - Remove formatting noise: leading "+", dashes, spaces, parentheses, dots.
+        - Digits-only fallback: if nothing survives the cleanup, keep just the
+          digits of the raw input (e.g. "@628123" -> "628123").
+        """
+        try:
+            raw = str(number or "").strip()
+        except Exception:
+            return ""
+
+        if not raw:
+            return ""
+
+        if "@" in raw:
+            raw = raw.split("@", 1)[0].strip()
+
+        cleaned = re.sub(r"[\s\-().]", "", raw)
+        if cleaned.startswith("+"):
+            cleaned = cleaned.lstrip("+")
+
+        if cleaned:
+            return cleaned
+
+        return re.sub(r"\D", "", str(number or ""))
+
+    def is_admin(self, number: Any) -> bool:
+        """Check whether a sender number/JID belongs to the configured admin list.
+
+        Both the candidate and every stored admin number go through
+        _normalize_admin_number so formatting differences (JID suffix, "+"
+        prefix, dashes, spaces) never cause a false denial.
+
+        Fail-closed: ANY exception (database outage, malformed document,
+        unexpected error) is logged and denied, so a broken dependency can
+        never accidentally grant admin privileges.
+        """
+        try:
+            candidate = self._normalize_admin_number(number)
+            if not candidate:
+                return False
+
+            admin_numbers = {
+                self._normalize_admin_number(admin.number)
+                for admin in self.get_admins_data().numbers
+            }
+            return candidate in admin_numbers
+        except Exception as exc:
+            logger.error(
+                "Admin check failed for number=%r; denying access: %s",
+                number,
+                exc,
+            )
+            return False
+
     def set_admins_data(self, numbers: List[AdminData]) -> bool:
         """Add or update admin users in the database, deduplicated by number."""
         new_admins = self._normalize_admins_data(numbers)

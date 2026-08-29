@@ -497,3 +497,190 @@ class AdminDataOutput(BaseModel):
         default_factory=list,
         description="Phone numbers waiting for admin follow-up.",
     )
+
+# scheduled tasks (admin-only scheduler)
+
+class CreateScheduledTaskInput(BaseModel):
+    """Args schema for the admin-only create_scheduled_task tool.
+
+    Schedule fields are conditionally required on ``schedule_type``; their
+    descriptions carry the STRICT DETAIL POLICY (ask the admin, never guess
+    or default) so the calling agent asks instead of inventing values. The
+    tool layer re-validates and answers with ``[MISSING_DETAIL: field]`` /
+    ``[AMBIGUOUS: field]`` when something is absent or unparseable.
+    """
+
+    name: str = Field(
+        description=(
+            "Short human-readable task name. Required. "
+            "ASK the admin if missing; never guess or invent a name."
+        )
+    )
+    agent_type: Literal["main", "research", "code"] = Field(
+        description=(
+            "Which agent executes the task: 'main' (conversation/answer agent), "
+            "'research' (web research agent) or 'code' (coding worker). Required. "
+            "ASK the admin if unclear which agent fits; never guess."
+        )
+    )
+    instruction: str = Field(
+        description=(
+            "Self-contained instruction sent to the agent on every run. The scheduled "
+            "agent has NO access to this conversation, so include every detail it needs. "
+            "Required. ASK the admin if missing; never write the instruction yourself."
+        )
+    )
+    schedule_type: Literal["once", "daily", "weekly", "interval"] = Field(
+        description=(
+            "Recurrence type. Required. 'once' also needs run_at_wib; 'daily' also "
+            "needs time_wib; 'weekly' also needs weekday + time_wib; 'interval' also "
+            "needs every_minutes. ASK the admin if the cadence is missing or unclear; "
+            "never guess or default to a type."
+        )
+    )
+    run_at_wib: str | None = Field(
+        default=None,
+        description=(
+            "One-shot run time as a strict zero-padded 'YYYY-MM-DD HH:MM' WIB string "
+            "(e.g. '2026-08-30 08:00'). REQUIRED when schedule_type='once'. "
+            "ASK the admin if missing; never guess the date or time."
+        ),
+    )
+    time_wib: str | None = Field(
+        default=None,
+        description=(
+            "Daily/weekly run time as a strict zero-padded 'HH:MM' WIB string "
+            "(e.g. '08:00', never '8:00'). REQUIRED when schedule_type is 'daily' "
+            "or 'weekly'. ASK the admin if missing; never guess or default a time."
+        ),
+    )
+    weekday: int | None = Field(
+        default=None,
+        description=(
+            "Day of week for weekly tasks: 0=monday .. 6=sunday. "
+            "REQUIRED when schedule_type='weekly'. ASK the admin which day "
+            "if missing; never default to a day."
+        ),
+    )
+    every_minutes: int | None = Field(
+        default=None,
+        description=(
+            "Spacing between runs in minutes (>= 1) for interval tasks. "
+            "REQUIRED when schedule_type='interval'. ASK the admin if missing; "
+            "never guess or default an interval."
+        ),
+    )
+
+class ListScheduledTasksInput(BaseModel):
+    """Args schema for the admin-only list_scheduled_tasks tool."""
+
+    include_disabled: bool = Field(
+        default=False,
+        description=(
+            "When true, also list this admin's disabled/paused/finished tasks. "
+            "Optional; defaults to false (only tasks that can still fire)."
+        ),
+    )
+
+class UpdateScheduledTaskInput(BaseModel):
+    """Args schema for the admin-only update_scheduled_task tool.
+
+    Every field except ``task_id`` is optional; pass only what changes. A
+    schedule change is all-or-nothing: ``schedule_type`` plus the FULL field
+    set of the new type (the tool rejects partial changes with
+    ``[MISSING_DETAIL: field]`` instead of silently keeping old values).
+    """
+
+    task_id: str = Field(
+        description=(
+            "Id of the scheduled task to update, as reported by create_scheduled_task "
+            "or list_scheduled_tasks. Required. Look the id up when unknown; "
+            "ASK the admin if unclear; never guess an id."
+        )
+    )
+    name: str | None = Field(
+        default=None,
+        description="New task name. Optional — only pass when the admin asks to rename.",
+    )
+    instruction: str | None = Field(
+        default=None,
+        description=(
+            "New self-contained instruction (the scheduled agent never sees this chat). "
+            "Optional — only pass when the admin explicitly changes the instruction."
+        ),
+    )
+    schedule_type: Literal["once", "daily", "weekly", "interval"] | None = Field(
+        default=None,
+        description=(
+            "New recurrence type. Optional. When provided you MUST also pass the FULL "
+            "field set for the new type (run_at_wib for 'once'; time_wib for 'daily'; "
+            "weekday + time_wib for 'weekly'; every_minutes for 'interval'). Partial "
+            "schedule changes are rejected — ASK the admin for every missing field; "
+            "never guess, default, or silently reuse the old schedule values."
+        ),
+    )
+    run_at_wib: str | None = Field(
+        default=None,
+        description=(
+            "One-shot run time, strict zero-padded 'YYYY-MM-DD HH:MM' WIB. Only used "
+            "when changing the schedule to type 'once' (then REQUIRED — ask, never guess)."
+        ),
+    )
+    time_wib: str | None = Field(
+        default=None,
+        description=(
+            "Daily/weekly run time, strict zero-padded 'HH:MM' WIB. Only used when "
+            "changing the schedule to type 'daily' or 'weekly' (then REQUIRED — ask, "
+            "never guess)."
+        ),
+    )
+    weekday: int | None = Field(
+        default=None,
+        description=(
+            "Weekly day of week, 0=monday .. 6=sunday. Only used when changing the "
+            "schedule to type 'weekly' (then REQUIRED — ask the admin, never guess)."
+        ),
+    )
+    every_minutes: int | None = Field(
+        default=None,
+        description=(
+            "Interval spacing in minutes (>= 1). Only used when changing the schedule "
+            "to type 'interval' (then REQUIRED — ask the admin, never guess)."
+        ),
+    )
+    enabled: bool | None = Field(
+        default=None,
+        description=(
+            "True re-enables a paused/disabled task (its pause reason is cleared); "
+            "false disables it. Optional. Pass schedule fields separately when the "
+            "admin also wants a new time."
+        ),
+    )
+
+class DeleteScheduledTaskInput(BaseModel):
+    """Args schema for the admin-only delete_scheduled_task tool."""
+
+    task_id: str = Field(
+        description=(
+            "Id of the scheduled task to delete, as reported by create_scheduled_task "
+            "or list_scheduled_tasks. Required. Confirm with the admin before deleting; "
+            "look the id up when unknown; never guess an id."
+        )
+    )
+
+class ListScheduledTaskRunsInput(BaseModel):
+    """Args schema for the admin-only list_scheduled_task_runs tool."""
+
+    task_id: str = Field(
+        description=(
+            "Id of the scheduled task whose run history to list. Required. "
+            "Look the id up via list_scheduled_tasks when unknown; never guess an id."
+        )
+    )
+    limit: int = Field(
+        default=20,
+        description=(
+            "Maximum number of run records to return, newest first. "
+            "Optional; defaults to 20."
+        ),
+    )

@@ -67,7 +67,17 @@ Operational slash commands are defined in COMMAND_LISTS.md.
 - Destructive actions require explicit user confirmation.
 - Default worker workspace is playground/ unless user explicitly requests another path.
 
-## 8) Current Limits and Notes
+## 8) Scheduled AI Tasks (Admin-Only)
+
+- Admins create scheduled AI tasks through natural conversation with the main agent (example: "every day at 08:00 WIB research AI news and send me a summary").
+- Supported schedules: one-shot (explicit date and time), daily, weekly (by weekday), and fixed interval in minutes.
+- All times are WIB (Asia/Jakarta): strict `YYYY-MM-DD HH:MM` / `HH:MM` input; next-run info and results are always surfaced with WIB.
+- Tasks run on the main, research, or code agent; results are delivered via WhatsApp to the admin who created the task.
+- Task management also happens in conversation: list, update (schedule, instruction, enable), delete, and per-task run history.
+- Missing or ambiguous scheduling details trigger a clarifying question instead of guessed defaults.
+- Only configured bot admins can create or manage scheduled tasks; tasks whose creator loses admin status are paused automatically.
+
+## 9) Current Limits and Notes
 
 - Historical pending-message retrieval exists but is marked as reserved/future-oriented.
 - Web search requires TAVILY_API_KEY to be configured.
@@ -75,4 +85,4 @@ Operational slash commands are defined in COMMAND_LISTS.md.
 - Current default bundled skill is `find-skills`; additional skills are not auto-bundled.
 - No dedicated slash commands exist yet for `skills find/add/update/check`; use terminal/worker flow.
 - Skill install/update changes in Docker require image rebuild/recreate to be reflected in running containers.
-- Scheduler-related workflows are not yet exposed as a dedicated public command flow in this capability list.
+- Scheduled tasks are managed through agent conversation (see section 8); no dedicated slash commands exist for them.

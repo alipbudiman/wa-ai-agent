@@ -827,11 +827,17 @@ class ResearchAgentUsecase:
         self.__save_process_diagram(react_graph)
         return react_graph
     
-    def make_agent_reaserch_tool(self, sender: str):
-        """ Factory - creates a callable that can be used to invoke the research agent logic. """
+    def make_agent_reaserch_tool(self, sender: str, thread_id: str | None = None):
+        """ Factory - creates a callable that can be used to invoke the research agent logic.
+
+        ``thread_id`` optionally pins the research memory thread (e.g. a scheduled
+        task thread ``scheduled:<task_id>`` so every run of that task shares one
+        memory). When omitted, each call keeps getting a fresh per-call thread,
+        which preserves the existing interactive-call behavior.
+        """
 
         async def reaserch(messages: str, question: str, topic: str):
-            config = {"configurable": {"thread_id": f"research-tool:{sender}:{uuid.uuid4()}"}}
+            config = {"configurable": {"thread_id": thread_id or f"research-tool:{sender}:{uuid.uuid4()}"}}
             result = await self.react_graph.ainvoke({
                 "messages": [HumanMessage(content=f"Current Time: {self.time_tool.current_time()}\nMessage:\n{messages}")],
                 "sender": sender,

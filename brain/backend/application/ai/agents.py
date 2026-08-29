@@ -21,6 +21,7 @@ from backend.application.ai.tools.dbaccess import DBAcess
 from backend.application.ai.tools.models import LevelSystem, LogSystemEntry
 from backend.application.ai.tools.terimnalx import TerminalX
 from backend.application.ai.tools.filex import FileX
+from backend.application.ai.tools.scheduler import SchedulerTools
 from backend.application.ai.code import AgentCodeUsecase
 from backend.application.ai.reaserch import ResearchAgentUsecase
 from backend.application.ingestion.loader import DocumentLoader
@@ -51,11 +52,44 @@ class State(MessagesState):
     rag_query: NotRequired[str]
     custom_tool_context: NotRequired[str]
     custom_tool_query: NotRequired[str]
+    # True only for unattended scheduled-task turns (RunScheduledTurn):
+    # gates the toolset down to the scheduled-safe subset.
+    scheduled_turn: NotRequired[bool]
 
 class FeedBackType(BaseModel):
     is_approved: str
 
 class ChatAgentUseCase:
+    # Tools an UNATTENDED scheduled turn must never get (RunScheduledTurn):
+    # - broadcast_message: mass-messaging with no on-hold/confirmation gate;
+    # - send_message / send_file: delivery is the scheduler engine's job and
+    #   the single on-hold pending slot belongs to the admin's interactive
+    #   chat (a scheduled turn must not occupy or overwrite it);
+    # - simple_exec / screen_command: unattended shell/terminal execution;
+    # - delete_file_dir: destructive and gated by human confirmation that an
+    #   unattended run can never give.
+    # Excluding them also removes every route into the human_feedback node
+    # from a scheduled turn (their markers are the only confirmation gates).
+    SCHEDULED_TURN_EXCLUDED_TOOLS = frozenset(
+        {
+            "broadcast_message",
+            "send_message",
+            "send_file",
+            "simple_exec",
+            "screen_command",
+            "delete_file_dir",
+        }
+    )
+
+    # Appended to a scheduled turn's result when it stopped at a sensitive-
+    # action confirmation gate (defense-in-depth: the toolset exclusion makes
+    # this practically unreachable, but the note keeps the run honest).
+    SCHEDULED_CONFIRMATION_STALL_NOTE = (
+        "\n\n[NOTE] This scheduled run stopped at a sensitive-action confirmation "
+        "gate. Unattended runs cannot approve actions; the pending action was "
+        "discarded. Adjust the task instruction if this keeps happening."
+    )
+
     TUNNING_PARAM = 3
     RAG_TOP_K = 5
     RAG_SCORE_THRESHOLD = 0.6
@@ -122,6 +156,7 @@ class ChatAgentUseCase:
         self.parse_tool = ParseTool()
         self.wa_integration_tool = WhatsAppIntegration()
         self.db_access_tool = DBAcess()
+        self.scheduler_tools = SchedulerTools()
         self.terminalx_tool = TerminalX()
         self.filex_tool = FileX()
         self.tools_builder = ToolsBuilder()
@@ -154,6 +189,7 @@ class ChatAgentUseCase:
         self.__static_tools = [
             self.instruction.capability_description,
             self.time_tool.current_time,
+            self.time_tool.current_time_wib,
             self.parse_tool.parse_phone_number_tool(),
             self.wa_integration_tool.get_user_information,
             self.wa_integration_tool.broadcast_message,
@@ -1245,7 +1281,8 @@ class ChatAgentUseCase:
     def __tool_cache_key(self, state: State | None) -> str:
         sender = state.get("sender", "") if state else ""
         custom_signature = self.tools_builder.catalog_signature(agent_type=MAIN_AGENT)
-        return f"{sender}:{custom_signature}"
+        scheduled_flag = "1" if (state and state.get("scheduled_turn")) else "0"
+        return f"{sender}:{custom_signature}:sched={scheduled_flag}"
 
     def __get_tools(self, state: State | None = None) -> list:
         sender = state.get("sender", "") if state else ""
@@ -1261,9 +1298,15 @@ class ChatAgentUseCase:
             self.wa_integration_tool.send_file(sender=sender),
             self.wa_integration_tool.get_all_contacts(sender=sender),
             self.terminalx_tool.simple_exec(sender=sender),
-            self.filex_tool.generate_images(sender=sender)
+            self.filex_tool.generate_images(sender=sender),
+            # scheduled AI task tools (admin-only, sender-bound)
+            self.scheduler_tools.create_scheduled_task(sender=sender),
+            self.scheduler_tools.list_scheduled_tasks(sender=sender),
+            self.scheduler_tools.update_scheduled_task(sender=sender),
+            self.scheduler_tools.delete_scheduled_task(sender=sender),
+            self.scheduler_tools.list_scheduled_task_runs(sender=sender),
         ]
-        
+
         custom_tool_catalog = self.tools_builder.get_tools_builder_list(agent_type=MAIN_AGENT)
         if custom_tool_catalog:
             reserved_names = {
@@ -1281,8 +1324,25 @@ class ChatAgentUseCase:
                     sender=sender
                 )
             )
-        
-        return self.__static_tools + dynamic_tools
+
+        tools = self.__static_tools + dynamic_tools
+        if state and state.get("scheduled_turn"):
+            tools = self._filter_scheduled_turn_tools(tools)
+        return tools
+
+    @classmethod
+    def _filter_scheduled_turn_tools(cls, tools: list) -> list:
+        """Drop the unsafe-for-unattended-runs tools (see SCHEDULED_TURN_EXCLUDED_TOOLS).
+
+        Kept as a small pure classmethod so the scheduled-turn toolset policy
+        is unit-testable without constructing the usecase.
+        """
+        excluded = cls.SCHEDULED_TURN_EXCLUDED_TOOLS
+        return [
+            tool
+            for tool in tools
+            if cls.__tool_object_name(tool) not in excluded
+        ]
     
     async def __tool_node(self, state: State):
         cache_key = self.__tool_cache_key(state)
@@ -1863,3 +1923,147 @@ class ChatAgentUseCase:
                 f"😭 Sorry, an internal error occurred while processing your message. Please try again\nDetail: {str(e)}",
                 send_to,
             )
+
+    async def RunScheduledTurn(self, messages: str, number: str, thread_id: str) -> str:
+        """
+        Run one autonomous main-agent turn for a scheduled task.
+
+        Unlike ChatAgent this is a headless turn: the scheduler engine owns
+        delivery (WhatsApp) and observability (capture_agent_log), so this
+        method only returns the final agent text.
+
+        Behavior:
+        - The turn runs on the given thread_id (e.g. "scheduled:<task_id>") so
+          each task keeps its own isolated memory across runs.
+        - The sender's pending sensitive-action confirmation state is snapshotted
+          and removed before the turn, so an autonomous run can never be
+          misrouted into approve/cancel of an unrelated interactive action
+          (route_query keys that state by sender number). It is restored after
+          the turn, but only when no newer state was written meanwhile.
+        - Empty agent output triggers one plain no-reasoning fallback completion
+          (mirroring ChatAgent, minus the WhatsApp send).
+
+        Args:
+            messages: The scheduled task prompt (task name, run time, instruction).
+            number: The creating admin's number; used as sender for tool binding.
+            thread_id: Dedicated LangGraph memory thread for this task.
+
+        Returns:
+            str: Final agent text, or an "[ERROR] ..." string the engine treats
+            as a failed dispatch (it never raises for agent-side failures).
+        """
+        config = {"configurable": {"thread_id": thread_id}}
+
+        # Detach the interactive confirmation state for this sender so the
+        # scheduled turn starts from a clean routing slate.
+        pending_calls_snapshot = self._pending_sensitive_tool_calls.pop(number, None)
+        interrupt_snapshot = self._human_interrup_chche.pop(number, None)
+
+        try:
+            try:
+                contact_info = self.wa_integration_tool.get_user_information(number)
+                contact_text = (
+                    f"User information: {contact_info.data.model_dump() if contact_info.data else 'N/A'}"
+                )
+            except Exception as contact_err:
+                # A WhatsApp lookup hiccup must not kill the whole scheduled run.
+                logger.warning(
+                    "Scheduled turn could not load contact info for %s: %s",
+                    number,
+                    contact_err,
+                )
+                contact_text = "User information: N/A"
+
+            input_messages = [
+                HumanMessage(content=(
+                    f"[SCHEDULED TASK TURN] {contact_text}\n"
+                    f"Send at {self.time_tool.current_time_wib()}. Message: {messages}"
+                ))
+            ]
+
+            result = await self.react_graph.ainvoke({
+                "messages": input_messages,
+                "sender": number,
+                "rag_query": messages,
+                "rag_context": "",
+                "custom_tool_query": messages,
+                "custom_tool_context": "",
+                # Gates the toolset down to the scheduled-safe subset (no
+                # broadcast/shell/destructive/messaging tools) for this turn.
+                "scheduled_turn": True,
+            }, config=config)
+
+            # Defense-in-depth: if the turn somehow stalled at a sensitive-
+            # action confirmation gate, say so in the result — the pending
+            # action itself is discarded in the finally block below.
+            stalled_at_confirmation = number in self._pending_sensitive_tool_calls
+
+            results_message = self.extract_ai_content(result.get('messages', []))
+
+            # Some reasoning/tool-enabled model runs can end with empty text.
+            # Retry once with a plain no-reasoning completion, like ChatAgent,
+            # but return the text instead of sending it.
+            if not results_message:
+                logger.warning(
+                    "Scheduled turn returned empty content for '%s'; running fallback completion.",
+                    number,
+                )
+
+                latest_user_message = (messages or "").strip()
+                state_excerpt = self.__fallback_state_excerpt(
+                    result.get("messages", []),
+                    max_messages=10,
+                    max_chars=3000,
+                )
+
+                message_sys = (
+                    "The previous run produced no final user-visible response.\n"
+                    "Focus only on the latest user request and ignore stale earlier turns.\n\n"
+                    f"Latest user request:\n{latest_user_message or '(empty)'}\n\n"
+                    "Latest-turn state excerpt:\n"
+                    f"{state_excerpt or '(empty)'}\n\n"
+                    "Generate one concise user-facing reply in plain text."
+                )
+                results = ""
+                try:
+                    fallback_response = self.__llm(reasoning=False).invoke([
+                        SystemMessage(content=message_sys),
+                        HumanMessage(content=latest_user_message or "Please answer the latest user request."),
+                    ])
+                    results = self.__content_to_text(getattr(fallback_response, "content", ""))
+                except Exception as fallback_err:
+                    logger.warning(
+                        "Scheduled turn fallback completion failed for %s: %s",
+                        number,
+                        fallback_err,
+                    )
+
+                results = minimax_helper.strip_think(results)
+                if not results:
+                    return "[ERROR] Scheduled main-agent turn produced no response."
+                if stalled_at_confirmation:
+                    results += self.SCHEDULED_CONFIRMATION_STALL_NOTE
+                return results
+
+            if stalled_at_confirmation:
+                results_message += self.SCHEDULED_CONFIRMATION_STALL_NOTE
+            return results_message
+        except Exception as e:
+            logger.exception("RunScheduledTurn failed for %s (thread %s)", number, thread_id)
+            return f"[ERROR] Scheduled main-agent turn failed: {str(e)}"
+        finally:
+            # Unattended-run hygiene: never leave pending-confirmation state
+            # under the sender's number. Restore the pre-turn interactive
+            # snapshot when one existed (it wins over anything this scheduled
+            # turn wrote under the same key); otherwise clear whatever the
+            # scheduled turn created. Leftover state would hijack the
+            # admin's next interactive message into an approve/cancel route —
+            # worst case approving an autonomous run's queued action.
+            if pending_calls_snapshot is not None:
+                self._pending_sensitive_tool_calls[number] = pending_calls_snapshot
+            else:
+                self._pending_sensitive_tool_calls.pop(number, None)
+            if interrupt_snapshot is not None:
+                self._human_interrup_chche[number] = interrupt_snapshot
+            else:
+                self._human_interrup_chche.pop(number, None)
