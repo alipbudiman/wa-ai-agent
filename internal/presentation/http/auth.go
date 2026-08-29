@@ -145,9 +145,10 @@ func isAdminAuthenticated(c *gin.Context) bool {
 // /login and /logout are the auth UI. The /v1 bot API is a programmatic
 // integration surface: the brain container calls it service-to-service
 // (e.g. /v1/contact/info, /v1/message/send) and external integrations use it
-// too, so it cannot depend on the admin session cookie.
+// too, so it cannot depend on the admin session cookie. /healthz is the
+// unauthenticated liveness probe used by the Docker HEALTHCHECK.
 func isPublicAuthPath(path string) bool {
-	if path == "/login" || path == "/logout" {
+	if path == "/login" || path == "/logout" || path == "/healthz" {
 		return true
 	}
 	return path == BOT_ROUTE_BASE || strings.HasPrefix(path, BOT_ROUTE_BASE+"/")

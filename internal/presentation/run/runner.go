@@ -32,13 +32,14 @@ type Config struct {
 }
 
 type Runner struct {
-	client        *whatsmeow.Client
-	container     *sqlstore.Container
-	responder     ports.AgentResponder
-	waclient      ports.WhatsAppClient
-	manager       ports.Manager
-	chatCompleter ports.ChatCompleter
-	appConfig     *appconfig.Config
+	client         *whatsmeow.Client
+	container      *sqlstore.Container
+	responder      ports.AgentResponder
+	waclient       ports.WhatsAppClient
+	manager        ports.Manager
+	chatCompleter  ports.ChatCompleter
+	appConfig      *appconfig.Config
+	versionFallback *whatsapp.VersionFallback
 }
 
 func ClientRunner(cfg Config) (*Runner, error) {
@@ -109,6 +110,13 @@ func ClientRunner(cfg Config) (*Runner, error) {
 
 	runner.client.AddEventHandler(eventshandler.EventTrace(cfg.AppConfig, runner.waclient, messageHandler, manager))
 
+	// Self-healing for the "Client outdated (405)" connect failure: when
+	// WhatsApp rotates the accepted web client version, fetch the current one
+	// from web.whatsapp.com, apply it at runtime, and reconnect so QR login
+	// keeps working until the library is properly bumped and rebuilt.
+	runner.versionFallback = whatsapp.NewVersionFallback(client)
+	runner.client.AddEventHandler(runner.versionFallback.HandleEvent)
+
 	return runner, nil
 }
 
@@ -120,6 +128,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r == nil || r.client == nil {
 		setQRLoginState("error", "", "whatsapp client is not initialized")
 		return errors.New("whatsapp client is not initialized")
+	}
+
+	// Apply a manual WA_WEB_VERSION pin (if configured) before the very first
+	// handshake so it participates in the initial connect attempt.
+	if r.versionFallback != nil {
+		r.versionFallback.ApplyStartupVersionOverride()
 	}
 
 	if r.client.Store.ID == nil {

@@ -59,4 +59,9 @@ ENV GIN_SERVER_PORT=8001
 
 EXPOSE 8001
 
+# Container liveness: the Gin server must answer /healthz (always 200 while
+# the process is up; the JSON payload surfaces the WhatsApp login state).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD curl -fsS "http://localhost:${GIN_SERVER_PORT}/healthz" || exit 1
+
 CMD ["/usr/local/bin/wa-ai-agent"]

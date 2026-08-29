@@ -140,6 +140,19 @@ func serverRunner(ctx context.Context, cfg *config.Config) error {
 	router.Use(route.RequireAdminAuth())
 	router = route.AuthRouter(router)
 
+	// Liveness probe for the Docker HEALTHCHECK: always 200 while the Gin
+	// server answers; the payload surfaces the WhatsApp login state so a
+	// quick curl also tells you where the bot is in the QR/connect flow.
+	router.GET("/healthz", func(c *gin.Context) {
+		qr := eventsrunner.GetQRLoginState()
+		c.JSON(http.StatusOK, gin.H{
+			"status":     "ok",
+			"wa_state":   qr.State,
+			"wa_message": qr.Message,
+			"wa_updated": qr.UpdatedAt,
+		})
+	})
+
 	router = route.RouterV1(waClient, manager, chatCompleter, cfg, router)
 	router = route.ManagerRouter(manager, chatCompleter, waClient, cfg, router)
 	router = route.FrontendRouter(manager, chatCompleter, cfg, router)
