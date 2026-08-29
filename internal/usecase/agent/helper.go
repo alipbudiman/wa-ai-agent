@@ -35,6 +35,8 @@ func (h *Agents) handleMessageEventGuard() bool {
 func (h *Agents) throwToAgent(args CommandArgs, Command string) (bool, error) {
 	selected := strings.TrimSpace(strings.TrimPrefix(args.Text, Command))
 	if selected != "" {
+		// resolveSender: pass the phone-number JID to the brain (LID-space
+		// senders are unrecognized by its admin allowlists otherwise).
 		replyStatus, err := h.responder.Reply(
 			context.Background(),
 			[]openai.ChatCompletionMessage{
@@ -45,7 +47,7 @@ func (h *Agents) throwToAgent(args CommandArgs, Command string) (bool, error) {
 			},
 			false,
 			ports.NONE,
-			args.Evt.Info.Sender,
+			h.resolveSender(args.Evt),
 		)
 		if err != nil {
 			return false, err

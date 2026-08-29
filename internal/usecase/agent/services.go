@@ -124,6 +124,10 @@ func (h *Agents) CommandHandler(v *events.Message, text string) bool {
 }
 
 func (h *Agents) ChatHandler(v *events.Message, text string) {
+	// resolveSender maps LID-space senders to their phone-number JID when
+	// known (Info.SenderAlt). The brain's per-user features (admin
+	// allowlists, thread ids, delivery targets) are keyed by phone number,
+	// so passing a raw @lid sender makes an authorized admin unrecognized.
 	replyStatus, err := h.responder.Reply(
 		context.Background(),
 		[]openai.ChatCompletionMessage{
@@ -135,7 +139,7 @@ func (h *Agents) ChatHandler(v *events.Message, text string) {
 		},
 		false,
 		ports.NONE,
-		v.Info.Sender,
+		h.resolveSender(v),
 	)
 	if err != nil {
 		if err := h.waclient.SendText(context.Background(), v.Info.Chat.String(), &waE2E.Message{
