@@ -1,5 +1,11 @@
 # WaNexus AI Agent
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Security Policy](https://img.shields.io/badge/Security-Policy-blue.svg)](SECURITY.md)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+[![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go)](go.mod)
+[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](requirements.txt)
+
 > **An intelligent, containerized WhatsApp AI agent bridging a Go-based WhatsApp runtime with a powerful Python-based reasoning engine.**
 
 WaNexus is a state-of-the-art AI-powered WhatsApp bot system. It leverages a modern microservice architecture, separating the high-concurrency WhatsApp connection handling (written in Go) from the heavy, stateful LLM orchestration (written in Python using FastAPI and LangGraph/LangChain).
@@ -147,3 +153,73 @@ docker compose down
   - Shared playground files are kept in `playground_data` (mapped to `/app/playground`).
 - **Resetting the Environment:**
   Running `docker compose down` will stop containers but retain data. If you intend to completely wipe the system state (requiring a re-login and model re-download), use `docker compose down -v`.
+
+---
+
+## 🤝 Contributing
+
+Contributions are what make the open-source community such an amazing place to learn, inspire, and create. Any contributions you make are **greatly appreciated**.
+
+1. Fork the Project
+2. Create your Feature Branch (`git checkout -b feat/AmazingFeature`)
+3. Commit your Changes (`git commit -m 'feat: add some AmazingFeature'`)
+4. Push to the Branch (`git push origin feat/AmazingFeature`)
+5. Open a Pull Request
+
+Please read [CONTRIBUTING.md](CONTRIBUTING.md) for detailed guidelines on our development workflow, coding standards, and pull request process.
+
+### 👥 Contributors
+
+Thanks goes to these wonderful people who have contributed to **WaNexus AI Agent**:
+
+<a href="https://github.com/alipbudiman/wa-ai-agent/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=alipbudiman/wa-ai-agent" alt="WaNexus Contributors" />
+</a>
+
+*Maintained by **[Alif Budiman](https://github.com/alipbudiman)** — View the full list of [contributors](https://github.com/alipbudiman/wa-ai-agent/graphs/contributors).*
+
+---
+
+## 🌟 Credits & Acknowledgments
+
+**WaNexus AI Agent** is built upon the work of outstanding open-source projects, frameworks, and community skills:
+
+### 🟢 Go Runtime & WhatsApp Core
+- [**WhatsMeow (`tulir/whatsmeow`)**](https://github.com/tulir/whatsmeow) — Go library for the WhatsApp Web multidevice API.
+- [**Gin Web Framework (`gin-gonic/gin`)**](https://github.com/gin-gonic/gin) — High-performance HTTP web framework powering the bot server and Manager UI endpoints.
+- [**Swaggo (`swaggo/swag` & `gin-swagger`)**](https://github.com/swaggo/swag) — Automated Swagger 2.0 API documentation generator for Go.
+- [**Modernc SQLite (`modernc.org/sqlite`)**](https://gitlab.com/cznic/sqlite) — Pure-Go (CGO-free) SQLite driver used for WhatsApp session persistence.
+- [**MongoDB Go Driver**](https://github.com/mongodb/mongo-go-driver) & [**go-openai (`sashabaranov/go-openai`)**](https://github.com/sashabaranov/go-openai) — Database and LLM client integrations in Go.
+
+### 🧠 Python Brain & AI Orchestration
+- [**LangGraph**](https://github.com/langchain-ai/langgraph) & [**LangChain**](https://github.com/langchain-ai/langchain) — Stateful agent orchestration, tool routing, and MongoDB checkpointing (`langgraph-checkpoint-mongodb`).
+- [**FastAPI**](https://github.com/fastapi/fastapi) & [**Uvicorn**](https://github.com/encode/uvicorn) — High-performance async Python API framework for the cognitive backend.
+- [**Model Context Protocol (MCP)**](https://github.com/modelcontextprotocol/python-sdk) & [**Claude Agent SDK**](https://github.com/anthropics/claude-agent-sdk-python) — Standardized tool/context protocols and autonomous agent SDKs.
+- [**Ragas (`explodinggradients/ragas`)**](https://github.com/explodinggradients/ragas) — Agent response evaluation and faithfulness scoring.
+- [**Tavily (`langchain-tavily`)**](https://tavily.com/) — Real-time web search and factual grounding for AI agents.
+
+### 🧩 Agent Skills & Plugins Ecosystem
+- [**Vercel Labs Skills (`vercel-labs/skills`)**](https://github.com/vercel-labs/skills) — The `npx skills` CLI and `find-skills` discovery system integrated into the containers.
+- [**Caveman (`juliusbrussee/caveman`)**](https://github.com/juliusbrussee/caveman) — Ultra-compressed, token-efficient communication skill and plugin.
+- [**LangGraph DeepAgents (`langchain-ai/deepagents`)**](https://github.com/langchain-ai/deepagents) — `langgraph-docs` skill for stateful multi-agent architecture reference.
+- [**Anthropic Skills (`anthropics/skills`)**](https://github.com/anthropics/skills) — `frontend-design` skill for crafting production-grade web interfaces.
+
+### 🐳 Infrastructure & Model Providers
+- [**Ollama (`ollama/ollama`)**](https://github.com/ollama/ollama) — Local and cloud LLM model runner.
+- [**MongoDB Atlas Local**](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-local/) & [**Redis**](https://github.com/redis/redis) — Vector search database, persistent memory store, and caching layer.
+- [**Cloudflare Tunnel (`cloudflare/cloudflared`)**](https://github.com/cloudflare/cloudflared) — Secure ingress tunneling bundled in the container runtime.
+- **Supported AI Providers:** [Anthropic](https://www.anthropic.com/), [OpenAI](https://openai.com/), [Google Gemini (`google-genai`)](https://ai.google.dev/), [OpenRouter](https://openrouter.ai/), [NVIDIA NIM](https://build.nvidia.com/), and [Groq](https://groq.com/).
+
+---
+
+## 🔒 Security
+
+Because **WaNexus AI Agent** manages WhatsApp session credentials (`whatsmeow`), LLM provider keys, and autonomous container execution tools, please **do not** report security vulnerabilities through public GitHub issues.
+
+Refer to our [Security Policy (SECURITY.md)](SECURITY.md) for instructions on privately reporting vulnerabilities and best practices for securing self-hosted deployments.
+
+---
+
+## 📄 License
+
+Distributed under the **MIT License**. See [LICENSE](LICENSE) for more information.
