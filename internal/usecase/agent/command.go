@@ -36,9 +36,8 @@ func init() {
 		return items
 	}())
 
-	err := md.Save("skills/COMMAND_LISTS.md")
-	if err != nil {
-		panic(err)
+	if err := md.Save("skills/COMMAND_LISTS.md"); err != nil {
+		log.Printf("warning: could not save skills/COMMAND_LISTS.md: %v", err)
 	}
 }
 

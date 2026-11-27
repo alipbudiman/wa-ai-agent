@@ -550,7 +550,17 @@ func FrontendRouter(manager ports.Manager, chatCompleter ports.ChatCompleter, cf
 	})
 
 	router.GET("/api/bot/qr/status", func(c *gin.Context) {
+		eventsrunner.NotifyQRViewerActive()
 		SuccessHTTPResp(c, http.StatusOK, "", eventsrunner.GetQRLoginState())
+	})
+
+	router.POST("/api/bot/qr/refresh", func(c *gin.Context) {
+		state, err := eventsrunner.RefreshQRLogin(c.Request.Context())
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "QR login session refreshed", state)
 	})
 
 	router.GET("/artifacts/process-diagram/mermaid", func(c *gin.Context) {

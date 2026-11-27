@@ -341,12 +341,19 @@
 			color: #dbf7a2;
 		}
 
+		.qr-status-text[data-state="timeout"],
+		.qr-status-text[data-state="logged_out"],
+		.qr-status-text[data-state="qr_event"] {
+			color: #ffd97d;
+		}
+
 		.qr-status-text[data-state="error"] {
 			color: #ffadb7;
 		}
 
 		.hub-switch-group {
 			display: flex;
+			flex-wrap: wrap;
 			justify-content: center;
 			gap: 0.5rem;
 		}
@@ -375,6 +382,17 @@
 			border-color: rgba(212, 237, 49, 0.8);
 			background: rgba(212, 237, 49, 0.17);
 			color: #f6ffd2;
+		}
+
+		.hub-switch-btn-refresh {
+			border-color: rgba(0, 229, 255, 0.45);
+			background: rgba(0, 229, 255, 0.12);
+			color: #c9f7ff;
+		}
+
+		.hub-switch-btn-refresh:disabled {
+			opacity: 0.55;
+			cursor: not-allowed;
 		}
 
 		@keyframes spin {
@@ -475,6 +493,7 @@
 						<div class="hub-switch-group" role="group" aria-label="Hub visual mode switch">
 							<button id="switchToHubBtn" type="button" class="hub-switch-btn active">The Hub</button>
 							<button id="switchToQRBtn" type="button" class="hub-switch-btn">QR Login</button>
+							<button id="refreshQRBtn" type="button" class="hub-switch-btn hub-switch-btn-refresh d-none">Refresh QR</button>
 						</div>
 					</div>
 				</article>
@@ -507,15 +526,18 @@
 		const qrCodeCanvas = document.getElementById("qrCoreCanvas");
 		const qrStatusText = document.getElementById("qrStatusText");
 		const qrStatusEndpoint = "/api/bot/qr/status";
+		const qrRefreshEndpoint = "/api/bot/qr/refresh";
 		const hubVisualLayer = document.getElementById("hubVisualLayer");
 		const qrVisualLayer = document.getElementById("qrVisualLayer");
 		const switchToHubBtn = document.getElementById("switchToHubBtn");
 		const switchToQRBtn = document.getElementById("switchToQRBtn");
+		const refreshQRBtn = document.getElementById("refreshQRBtn");
 
 		let qrPollingTimer = null;
 		let lastQRCode = "";
 		let lastQRState = "";
 		let isManualVisualMode = false;
+		let isRefreshingQR = false;
 
 		function setActiveSwitchButton(mode) {
 			switchToHubBtn.classList.toggle("active", mode === "hub");
@@ -535,6 +557,15 @@
 			setActiveSwitchButton("hub");
 		}
 
+		function syncRefreshButton(state, canRefresh) {
+			const normalizedState = String(state || "idle").toLowerCase();
+			const connected = normalizedState === "connected" || normalizedState === "already_logged_in";
+			const showRefresh = !connected && (Boolean(canRefresh) || normalizedState !== "idle");
+			refreshQRBtn.classList.toggle("d-none", !showRefresh);
+			refreshQRBtn.disabled = isRefreshingQR;
+			refreshQRBtn.textContent = isRefreshingQR ? "Refreshing..." : "Refresh QR";
+		}
+
 		function syncVisualWithQRState(state, hasQRCode) {
 			const normalizedState = String(state || "idle").toLowerCase();
 
@@ -551,6 +582,10 @@
 				normalizedState === "scan_required" ||
 				normalizedState === "awaiting_scan" ||
 				normalizedState === "initializing" ||
+				normalizedState === "timeout" ||
+				normalizedState === "logged_out" ||
+				normalizedState === "error" ||
+				normalizedState === "qr_event" ||
 				hasQRCode
 			) {
 				setVisualMode("qr");
@@ -571,8 +606,12 @@
 
 			if (state === "connected" || state === "already_logged_in") {
 				placeholder.textContent = "Bot is already connected.";
+			} else if (state === "timeout") {
+				placeholder.textContent = "QR expired. Generating a fresh QR or click Refresh QR...";
+			} else if (state === "logged_out") {
+				placeholder.textContent = "Session logged out. Generating new QR...";
 			} else if (state === "error") {
-				placeholder.textContent = "Unable to load QR code right now.";
+				placeholder.textContent = "Unable to load QR code. Click Refresh QR to retry.";
 			} else {
 				placeholder.textContent = "Waiting for QR code...";
 			}
@@ -616,12 +655,18 @@
 				case "scan_required":
 					qrStatusText.textContent = "Scan this QR code using WhatsApp mobile app.";
 					break;
+				case "timeout":
+					qrStatusText.textContent = "QR code expired. Refreshing automatically or click Refresh QR.";
+					break;
+				case "logged_out":
+					qrStatusText.textContent = "WhatsApp logged out. Requesting a new QR code...";
+					break;
 				case "already_logged_in":
 				case "connected":
 					qrStatusText.textContent = "Bot is connected. QR scan is not required.";
 					break;
 				case "error":
-					qrStatusText.textContent = "Failed to load QR status from server.";
+					qrStatusText.textContent = "Failed to load QR status from server. Click Refresh QR to retry.";
 					break;
 				default:
 					qrStatusText.textContent = "Waiting for WhatsApp login status...";
@@ -645,6 +690,77 @@
 			qrPollingTimer = window.setInterval(fetchQRStatus, 2000);
 		}
 
+		function applyQRPayload(qrPayload) {
+			const nextState = String(qrPayload.state || "idle");
+			const nextCode = String(qrPayload.code || "");
+			const nextMessage = String(qrPayload.message || "");
+			const canRefresh = Boolean(qrPayload.can_refresh);
+
+			setQRStatus(nextState, nextMessage);
+			syncRefreshButton(nextState, canRefresh);
+			syncVisualWithQRState(nextState, Boolean(nextCode));
+
+			if (nextState !== lastQRState || nextCode !== lastQRCode) {
+				if (nextCode) {
+					renderQRCode(nextCode);
+				} else {
+					renderQRPlaceholder(nextState);
+				}
+
+				lastQRState = nextState;
+				lastQRCode = nextCode;
+			}
+
+			if (nextState === "connected" || nextState === "already_logged_in") {
+				stopQRPolling();
+			} else {
+				startQRPolling();
+			}
+		}
+
+		async function requestQRRefresh() {
+			if (isRefreshingQR) {
+				return;
+			}
+
+			isRefreshingQR = true;
+			isManualVisualMode = false;
+			setVisualMode("qr");
+			setQRStatus("awaiting_scan", "Requesting a fresh QR code from WhatsApp...");
+			renderQRPlaceholder("awaiting_scan");
+			syncRefreshButton("awaiting_scan", true);
+			startQRPolling();
+
+			try {
+				const response = await fetch(qrRefreshEndpoint, {
+					method: "POST",
+					headers: {
+						Accept: "application/json",
+						"Cache-Control": "no-cache",
+					},
+				});
+
+				const payload = await response.json().catch(() => null);
+				if (!response.ok) {
+					const errMsg = (payload && (payload.message || payload.error)) || `status ${response.status}`;
+					throw new Error(errMsg);
+				}
+
+				if (payload && payload.success && payload.data) {
+					lastQRCode = "";
+					lastQRState = "";
+					applyQRPayload(payload.data);
+				}
+			} catch (error) {
+				setQRStatus("error", `Failed to refresh QR: ${error.message || "unknown error"}`);
+				renderQRPlaceholder("error");
+			} finally {
+				isRefreshingQR = false;
+				syncRefreshButton(lastQRState || "awaiting_scan", true);
+				window.setTimeout(fetchQRStatus, 500);
+			}
+		}
+
 		async function fetchQRStatus() {
 			try {
 				const response = await fetch(qrStatusEndpoint, {
@@ -665,31 +781,10 @@
 					throw new Error("invalid QR payload");
 				}
 
-				const nextState = String(qrPayload.state || "idle");
-				const nextCode = String(qrPayload.code || "");
-				const nextMessage = String(qrPayload.message || "");
-
-				setQRStatus(nextState, nextMessage);
-				syncVisualWithQRState(nextState, Boolean(nextCode));
-
-				if (nextState !== lastQRState || nextCode !== lastQRCode) {
-					if (nextCode) {
-						renderQRCode(nextCode);
-					} else {
-						renderQRPlaceholder(nextState);
-					}
-
-					lastQRState = nextState;
-					lastQRCode = nextCode;
-				}
-
-				if (nextState === "connected" || nextState === "already_logged_in") {
-					stopQRPolling();
-				} else {
-					startQRPolling();
-				}
+				applyQRPayload(qrPayload);
 			} catch (error) {
 				setQRStatus("error", "Failed to sync QR status. Retrying...");
+				syncRefreshButton("error", true);
 				renderQRPlaceholder("error");
 			}
 		}
@@ -737,6 +832,12 @@
 			if (!lastQRCode) {
 				renderQRPlaceholder(lastQRState);
 			}
+			startQRPolling();
+			fetchQRStatus();
+		});
+
+		refreshQRBtn.addEventListener("click", () => {
+			requestQRRefresh();
 		});
 
 		fetchQRStatus();

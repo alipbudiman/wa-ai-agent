@@ -8,7 +8,6 @@ import (
 	"runtime"
 
 	appconfig "github.com/alipbudiman/wa-ai-agent.git/internal/config"
-	"github.com/mdp/qrterminal/v3"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"google.golang.org/protobuf/proto"
@@ -32,14 +31,15 @@ type Config struct {
 }
 
 type Runner struct {
-	client         *whatsmeow.Client
-	container      *sqlstore.Container
-	responder      ports.AgentResponder
-	waclient       ports.WhatsAppClient
-	manager        ports.Manager
-	chatCompleter  ports.ChatCompleter
-	appConfig      *appconfig.Config
+	client          *whatsmeow.Client
+	container       *sqlstore.Container
+	responder       ports.AgentResponder
+	waclient        ports.WhatsAppClient
+	manager         ports.Manager
+	chatCompleter   ports.ChatCompleter
+	appConfig       *appconfig.Config
 	versionFallback *whatsapp.VersionFallback
+	qrManager       *qrSessionManager
 }
 
 func ClientRunner(cfg Config) (*Runner, error) {
@@ -117,17 +117,25 @@ func ClientRunner(cfg Config) (*Runner, error) {
 	runner.versionFallback = whatsapp.NewVersionFallback(client)
 	runner.client.AddEventHandler(runner.versionFallback.HandleEvent)
 
+	runner.qrManager = newQRSessionManager(whatsmeowQRAdapter{client: client}, true)
+	runner.client.AddEventHandler(runner.qrManager.HandleLifecycleEvent)
+
 	return runner, nil
 }
 
 func (r *Runner) Run(ctx context.Context) error {
 	store.DeviceProps.Os = proto.String(cases.Title(language.English).String(fmt.Sprintf("Chrome (%v)", runtime.GOOS)))
 	store.DeviceProps.RequireFullSync = proto.Bool(r.appConfig.WhatsApp.RequireFullSync())
-	setQRLoginState("initializing", "", "starting WhatsApp connection")
+	setQRLoginState(QRStateInitializing, "", "starting WhatsApp connection")
 
 	if r == nil || r.client == nil {
-		setQRLoginState("error", "", "whatsapp client is not initialized")
+		setQRLoginState(QRStateError, "", "whatsapp client is not initialized")
 		return errors.New("whatsapp client is not initialized")
+	}
+
+	if r.qrManager == nil {
+		r.qrManager = newQRSessionManager(whatsmeowQRAdapter{client: r.client}, true)
+		r.client.AddEventHandler(r.qrManager.HandleLifecycleEvent)
 	}
 
 	// Apply a manual WA_WEB_VERSION pin (if configured) before the very first
@@ -136,31 +144,19 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.versionFallback.ApplyStartupVersionOverride()
 	}
 
-	if r.client.Store.ID == nil {
-		setQRLoginState("awaiting_scan", "", "waiting for QR code from WhatsApp")
-		qrChan, err := r.client.GetQRChannel(ctx)
-		if err != nil {
-			setQRLoginState("error", "", "failed to create QR channel")
-			return fmt.Errorf("get QR channel: %w", err)
-		}
+	registerQRController(r.qrManager.Refresh, r.qrManager.NotifyViewerActive)
+	defer clearQRController()
 
-		go r.consumeQR(qrChan)
-	} else {
-		setQRLoginState("already_logged_in", "", "session already authenticated")
-	}
-
-	if err := r.client.Connect(); err != nil {
-		setQRLoginState("error", "", "failed to connect WhatsApp client")
+	if err := r.qrManager.Start(ctx); err != nil {
 		if r.container != nil {
 			_ = r.container.Close()
 		}
-		return fmt.Errorf("connect whatsapp client: %w", err)
+		return err
 	}
 
-	setQRLoginState("connected", "", "WhatsApp client connected")
-
 	<-ctx.Done()
-	setQRLoginState("disconnecting", "", "shutting down WhatsApp client")
+	setQRLoginState(QRStateDisconnecting, "", "shutting down WhatsApp client")
+	r.qrManager.Stop()
 	r.client.Disconnect()
 
 	if r.container != nil {
@@ -169,26 +165,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	setQRLoginState("disconnected", "", "WhatsApp client disconnected")
+	setQRLoginState(QRStateDisconnected, "", "WhatsApp client disconnected")
 
 	return nil
-}
-
-func (r *Runner) consumeQR(qrChan <-chan whatsmeow.QRChannelItem) {
-	for evt := range qrChan {
-		switch evt.Event {
-		case whatsmeow.QRChannelEventCode:
-			setQRLoginState("scan_required", evt.Code, "scan QR code with WhatsApp mobile app")
-			qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, log.Writer())
-			fmt.Println("Scan the QR code above to log in to WhatsApp")
-		case whatsmeow.QRChannelEventError:
-			setQRLoginState("error", "", fmt.Sprintf("QR error: %v", evt.Error))
-			log.Printf("QR error: %v", evt.Error)
-		default:
-			setQRLoginState("qr_event", "", fmt.Sprintf("QR event: %s", evt.Event))
-			log.Printf("QR event: %s", evt.Event)
-		}
-	}
 }
 
 func (r *Runner) Client() *whatsmeow.Client {
