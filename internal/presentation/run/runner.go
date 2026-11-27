@@ -17,6 +17,7 @@ import (
 	"github.com/alipbudiman/wa-ai-agent.git/internal/usecase/chat"
 	"github.com/alipbudiman/wa-ai-agent.git/internal/usecase/manager"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -121,7 +122,8 @@ func ClientRunner(cfg Config) (*Runner, error) {
 }
 
 func (r *Runner) Run(ctx context.Context) error {
-	store.DeviceProps.Os = proto.String(pairClientDisplayName())
+	store.DeviceProps.Os = proto.String(deviceOSName())
+	store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_CHROME.Enum()
 	store.DeviceProps.RequireFullSync = proto.Bool(r.appConfig.WhatsApp.RequireFullSync())
 	setQRLoginState(QRStateInitializing, "", "starting WhatsApp connection")
 

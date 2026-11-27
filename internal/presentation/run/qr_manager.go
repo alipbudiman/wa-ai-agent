@@ -71,17 +71,21 @@ func (a whatsmeowQRAdapter) Disconnect() {
 	}
 }
 
+func deviceOSName() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "Windows"
+	case "darwin":
+		return "Mac OS"
+	default:
+		return "Linux"
+	}
+}
+
 // pairClientDisplayName returns a WhatsApp-accepted "Browser (OS)" string.
 // WhatsApp validates this string on PairPhone and rejects unknown OS names like "Darwin".
 func pairClientDisplayName() string {
-	switch runtime.GOOS {
-	case "windows":
-		return "Chrome (Windows)"
-	case "darwin":
-		return "Chrome (Mac OS)"
-	default:
-		return "Chrome (Linux)"
-	}
+	return fmt.Sprintf("Chrome (%s)", deviceOSName())
 }
 
 // normalizePairingPhone strips formatting characters and validates international format
@@ -111,12 +115,20 @@ func formatPairingCode(code string) string {
 type qrSessionManager struct {
 	client qrSessionClient
 
+	// opMu serializes blocking lifecycle operations (Start, Refresh, PairPhone, Stop)
+	// so disconnect/connect cycles never overlap across goroutines.
+	opMu sync.Mutex
+
+	// mu protects lightweight in-memory state accessed by consumeQR and HTTP polls.
 	mu                       sync.Mutex
 	runCtx                   context.Context
 	qrCancel                 context.CancelFunc
+	qrDoneCh                 chan struct{}
 	qrGen                    uint64
 	qrReadyCh                chan struct{}
 	qrReadyGen               uint64
+	qrReady                  bool
+	sessionStartedAt         time.Time
 	pairingGen               uint64
 	pairingCode              string
 	pairingPhone             string
@@ -130,6 +142,9 @@ type qrSessionManager struct {
 	viewerActiveWindow       time.Duration
 	autoWakeCooldown         time.Duration
 	pairReadyTimeout         time.Duration
+	pairReuseWindow          time.Duration
+	teardownWait             time.Duration
+	teardownSettle           time.Duration
 }
 
 func newQRSessionManager(client qrSessionClient, printTerminalQR bool) *qrSessionManager {
@@ -141,23 +156,28 @@ func newQRSessionManager(client qrSessionClient, printTerminalQR bool) *qrSessio
 		clientOutdatedRetryDelay: 4 * time.Second,
 		viewerActiveWindow:       30 * time.Second,
 		autoWakeCooldown:         4 * time.Second,
-		pairReadyTimeout:         12 * time.Second,
+		pairReadyTimeout:         15 * time.Second,
+		pairReuseWindow:          45 * time.Second,
+		teardownWait:             1 * time.Second,
+		teardownSettle:           200 * time.Millisecond,
 	}
 }
 
 func (m *qrSessionManager) Start(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 
 	if m.client == nil {
 		setQRLoginState(QRStateError, "", "whatsapp client is not initialized")
 		return errors.New("whatsapp client is not initialized")
 	}
 
+	m.mu.Lock()
 	m.runCtx = ctx
+	m.mu.Unlock()
 
 	if !m.client.HasSession() {
-		return m.startQRSessionLocked()
+		return m.startQRSessionOp()
 	}
 
 	setQRLoginState(QRStateAlreadyLoggedIn, "", "session already authenticated, connecting...")
@@ -171,38 +191,41 @@ func (m *qrSessionManager) Start(ctx context.Context) error {
 }
 
 func (m *qrSessionManager) Stop() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 
-	m.stopTimersLocked()
-	m.clearPairingLocked()
-	if m.qrCancel != nil {
-		m.qrCancel()
-		m.qrCancel = nil
-	}
-	m.qrGen++
+	m.teardownQRSessionOp()
+
+	m.mu.Lock()
 	m.runCtx = nil
+	m.mu.Unlock()
 }
 
 // Refresh starts a brand-new QR login session (or reports connected if already
 // authenticated). Manual clicks pass force=true; background auto-recovery
 // passes force=false.
 func (m *qrSessionManager) Refresh(_ context.Context, force bool) (QRLoginState, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if m.client == nil || m.runCtx == nil || m.runCtx.Err() != nil {
-		return GetQRLoginState(), ErrQRRunnerUnavailable
-	}
-
+	runCtx := m.runCtx
 	if force {
 		m.lastViewerPollAt = time.Now()
+	}
+	lastRefreshAt := m.lastRefreshAt
+	m.mu.Unlock()
+
+	if m.client == nil || runCtx == nil || runCtx.Err() != nil {
+		return GetQRLoginState(), ErrQRRunnerUnavailable
 	}
 
 	if m.client.HasSession() {
 		if m.client.IsLoggedIn() || m.client.IsConnected() {
+			m.mu.Lock()
 			m.stopTimersLocked()
 			m.clearPairingLocked()
+			m.mu.Unlock()
 			setQRLoginState(QRStateConnected, "", "WhatsApp client connected")
 			return GetQRLoginState(), nil
 		}
@@ -222,120 +245,161 @@ func (m *qrSessionManager) Refresh(_ context.Context, force bool) (QRLoginState,
 		if current.State == QRStateScanRequired || current.State == QRStatePairingCode || current.State == QRStateAwaitingScan {
 			return current, nil
 		}
-		if !m.lastRefreshAt.IsZero() && now.Sub(m.lastRefreshAt) < m.autoWakeCooldown {
+		if !lastRefreshAt.IsZero() && now.Sub(lastRefreshAt) < m.autoWakeCooldown {
 			return current, nil
 		}
 	} else {
-		if current.State == QRStateAwaitingScan && !m.lastRefreshAt.IsZero() && now.Sub(m.lastRefreshAt) < m.manualRefreshCooldown {
+		if current.State == QRStateAwaitingScan && !lastRefreshAt.IsZero() && now.Sub(lastRefreshAt) < m.manualRefreshCooldown {
 			return current, nil
 		}
 	}
 
-	if err := m.startQRSessionLocked(); err != nil {
+	if err := m.startQRSessionOp(); err != nil {
 		return GetQRLoginState(), err
 	}
 
 	return GetQRLoginState(), nil
 }
 
-// PairPhone starts a fresh unauthenticated websocket session, waits for the
-// handshake/QR readiness signal, and requests an 8-character WhatsApp pairing
-// code via whatsmeow's Client.PairPhone.
+// PairPhone obtains an 8-character WhatsApp companion pairing code.
+// If a fresh, connected QR websocket is already live, it pairs directly on that
+// socket to avoid unnecessary disconnect/reconnect races. Otherwise it cleanly
+// tears down any stale session, opens a fresh login socket, waits for QR/handshake
+// readiness, and calls PairPhone (with one automatic retry on ErrNotConnected).
 func (m *qrSessionManager) PairPhone(reqCtx context.Context, rawPhone string) (QRLoginState, error) {
 	phone, err := normalizePairingPhone(rawPhone)
 	if err != nil {
 		return GetQRLoginState(), err
 	}
 
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	m.mu.Lock()
-	if m.client == nil || m.runCtx == nil || m.runCtx.Err() != nil {
-		m.mu.Unlock()
+	runCtx := m.runCtx
+	m.lastViewerPollAt = time.Now()
+	m.mu.Unlock()
+
+	if m.client == nil || runCtx == nil || runCtx.Err() != nil {
 		return GetQRLoginState(), ErrQRRunnerUnavailable
 	}
 
-	m.lastViewerPollAt = time.Now()
-
 	if m.client.HasSession() {
 		if m.client.IsLoggedIn() || m.client.IsConnected() {
+			m.mu.Lock()
 			m.stopTimersLocked()
 			m.clearPairingLocked()
-			setQRLoginState(QRStateConnected, "", "WhatsApp client connected")
 			m.mu.Unlock()
+			setQRLoginState(QRStateConnected, "", "WhatsApp client connected")
 			return GetQRLoginState(), nil
 		}
 		if connErr := m.client.Connect(); connErr != nil && !errors.Is(connErr, whatsmeow.ErrAlreadyConnected) {
 			setQRLoginState(QRStateError, "", fmt.Sprintf("failed to reconnect WhatsApp client: %v", connErr))
-			m.mu.Unlock()
 			return GetQRLoginState(), connErr
 		}
 		setQRLoginState(QRStateConnected, "", "WhatsApp client connected")
-		m.mu.Unlock()
 		return GetQRLoginState(), nil
 	}
 
-	// Start a fresh websocket + QR channel so PairPhone gets the full ~160s window.
-	if err := m.startQRSessionLocked(); err != nil {
+	const maxAttempts = 2
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		forceFresh := attempt > 1
+		gen, err := m.ensureLiveLoginSocketOp(reqCtx, runCtx, forceFresh)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		pairCtx, cancelPair := context.WithTimeout(runCtx, 25*time.Second)
+		code, err := m.client.PairPhone(pairCtx, phone, true, whatsmeow.PairClientChrome, pairClientDisplayName())
+		cancelPair()
+		if err != nil {
+			lastErr = err
+			log.Printf("[qr-manager] PairPhone attempt %d/%d for %s failed: %v", attempt, maxAttempts, phone, err)
+			if errors.Is(err, whatsmeow.ErrNotConnected) && attempt < maxAttempts {
+				continue
+			}
+			setQRLoginState(QRStateError, "", fmt.Sprintf("Pairing code failed: %v", err))
+			return GetQRLoginState(), fmt.Errorf("pair phone: %w", err)
+		}
+
+		formatted := formatPairingCode(code)
+
+		m.mu.Lock()
+		if m.qrGen != gen {
+			m.mu.Unlock()
+			return GetQRLoginState(), nil
+		}
+		m.pairingGen = gen
+		m.pairingCode = formatted
+		m.pairingPhone = phone
 		m.mu.Unlock()
-		return GetQRLoginState(), err
+
+		expiresAt := time.Now().Add(150 * time.Second)
+		setQRLoginStateFull(
+			QRStatePairingCode,
+			"",
+			formatted,
+			phone,
+			fmt.Sprintf("Enter pairing code %s on WhatsApp (%s) > Linked Devices > Link with phone number", formatted, phone),
+			expiresAt,
+		)
+		log.Printf("[qr-manager] generated pairing code for %s (attempt %d)", phone, attempt)
+
+		return GetQRLoginState(), nil
 	}
+
+	setQRLoginState(QRStateError, "", fmt.Sprintf("Pairing code failed: %v", lastErr))
+	return GetQRLoginState(), fmt.Errorf("pair phone: %w", lastErr)
+}
+
+func (m *qrSessionManager) ensureLiveLoginSocketOp(reqCtx, runCtx context.Context, forceFresh bool) (uint64, error) {
+	if !forceFresh {
+		m.mu.Lock()
+		canReuse := m.qrReady &&
+			m.qrGen > 0 &&
+			!m.sessionStartedAt.IsZero() &&
+			time.Since(m.sessionStartedAt) < m.pairReuseWindow &&
+			m.client.IsConnected()
+		gen := m.qrGen
+		m.mu.Unlock()
+
+		if canReuse {
+			log.Printf("[qr-manager] reusing live connected QR socket (gen=%d) for PairPhone", gen)
+			return gen, nil
+		}
+	}
+
+	if err := m.startQRSessionOp(); err != nil {
+		return 0, err
+	}
+
+	m.mu.Lock()
 	gen := m.qrGen
 	readyCh := m.qrReadyCh
-	runCtx := m.runCtx
 	readyTimeout := m.pairReadyTimeout
 	m.mu.Unlock()
 
-	// whatsmeow recommends waiting for the first QR event before calling PairPhone
-	// to guarantee the Noise handshake and websocket are ready.
 	waitCtx, cancelWait := context.WithTimeout(runCtx, readyTimeout)
 	defer cancelWait()
 
 	select {
 	case <-readyCh:
 	case <-reqCtx.Done():
-		return GetQRLoginState(), reqCtx.Err()
+		return 0, reqCtx.Err()
 	case <-waitCtx.Done():
-		setQRLoginState(QRStateError, "", "Timed out waiting for WhatsApp connection before pairing. Please retry.")
-		return GetQRLoginState(), errors.New("timed out waiting for WhatsApp login socket to become ready")
+		return 0, errors.New("timed out waiting for WhatsApp login socket to become ready")
 	}
 
 	if !m.isCurrentGen(gen) {
-		return GetQRLoginState(), errors.New("pairing session superseded by a newer refresh")
+		return 0, errors.New("pairing session superseded by a newer refresh")
+	}
+	if !m.client.IsConnected() {
+		return 0, whatsmeow.ErrNotConnected
 	}
 
-	pairCtx, cancelPair := context.WithTimeout(runCtx, 25*time.Second)
-	defer cancelPair()
-
-	code, err := m.client.PairPhone(pairCtx, phone, true, whatsmeow.PairClientChrome, pairClientDisplayName())
-	if err != nil {
-		setQRLoginState(QRStateError, "", fmt.Sprintf("Pairing code failed: %v", err))
-		return GetQRLoginState(), fmt.Errorf("pair phone: %w", err)
-	}
-
-	formatted := formatPairingCode(code)
-
-	m.mu.Lock()
-	if m.qrGen != gen {
-		m.mu.Unlock()
-		return GetQRLoginState(), nil
-	}
-	m.pairingGen = gen
-	m.pairingCode = formatted
-	m.pairingPhone = phone
-	m.mu.Unlock()
-
-	// Pairing window aligns with the ~160s login websocket lifetime.
-	expiresAt := time.Now().Add(150 * time.Second)
-	setQRLoginStateFull(
-		QRStatePairingCode,
-		"",
-		formatted,
-		phone,
-		fmt.Sprintf("Enter pairing code %s on WhatsApp (%s) > Linked Devices > Link with phone number", formatted, phone),
-		expiresAt,
-	)
-	log.Printf("[qr-manager] generated pairing code for %s", phone)
-
-	return GetQRLoginState(), nil
+	return gen, nil
 }
 
 // NotifyViewerActive marks dashboard viewer presence and wakes up an expired
@@ -393,10 +457,6 @@ func (m *qrSessionManager) HandleLifecycleEvent(evt any) {
 		m.mu.Lock()
 		m.stopTimersLocked()
 		m.clearPairingLocked()
-		if m.qrCancel != nil {
-			m.qrCancel()
-			m.qrCancel = nil
-		}
 		m.qrGen++
 		gen := m.qrGen
 		viewerActive := m.isViewerActiveLocked()
@@ -409,31 +469,78 @@ func (m *qrSessionManager) HandleLifecycleEvent(evt any) {
 	}
 }
 
-func (m *qrSessionManager) startQRSessionLocked() error {
-	if m.runCtx == nil || m.runCtx.Err() != nil {
-		return ErrQRRunnerUnavailable
-	}
-
+// teardownQRSessionOp cleanly stops any previous GetQRChannel goroutine BEFORE
+// opening a new websocket. Critically, whatsmeow's qrChannel.emitQRs calls
+// cli.Disconnect() asynchronously when its ctx is canceled, so we MUST wait for
+// the previous QR channel to close and settle before calling Connect() again.
+// Caller must hold m.opMu (and NOT m.mu).
+func (m *qrSessionManager) teardownQRSessionOp() {
+	m.mu.Lock()
 	m.stopTimersLocked()
 	m.clearPairingLocked()
-	if m.qrCancel != nil {
-		m.qrCancel()
-		m.qrCancel = nil
-	}
 
-	// GetQRChannel requires the websocket to be disconnected first.
-	if m.client.IsConnected() {
+	oldCancel := m.qrCancel
+	oldDone := m.qrDoneCh
+	m.qrCancel = nil
+	m.qrDoneCh = nil
+	m.qrReady = false
+	m.qrGen++
+	m.mu.Unlock()
+
+	// Disconnect first so whatsmeow sets expectedDisconnect and exits emitQRs
+	// via expectedDisconnect without scheduling a competing async Disconnect.
+	if m.client != nil && m.client.IsConnected() {
 		m.client.Disconnect()
 	}
 
+	if oldCancel != nil {
+		oldCancel()
+	}
+
+	if oldDone != nil {
+		select {
+		case <-oldDone:
+		case <-time.After(m.teardownWait):
+		}
+		if m.teardownSettle > 0 {
+			time.Sleep(m.teardownSettle)
+		}
+	}
+
+	// Ensure socket is definitely closed after old goroutine cleanup completes.
+	if m.client != nil && m.client.IsConnected() {
+		m.client.Disconnect()
+	}
+}
+
+// startQRSessionOp tears down any previous QR session and starts a fresh
+// GetQRChannel + Connect cycle. Caller must hold m.opMu (and NOT m.mu).
+func (m *qrSessionManager) startQRSessionOp() error {
+	m.mu.Lock()
+	runCtx := m.runCtx
+	m.mu.Unlock()
+
+	if runCtx == nil || runCtx.Err() != nil {
+		return ErrQRRunnerUnavailable
+	}
+
+	m.teardownQRSessionOp()
+
+	qrCtx, cancel := context.WithCancel(runCtx)
+	doneCh := make(chan struct{})
+	readyCh := make(chan struct{})
+
+	m.mu.Lock()
 	m.qrGen++
 	gen := m.qrGen
-	m.lastRefreshAt = time.Now()
-	m.qrReadyCh = make(chan struct{})
-	m.qrReadyGen = gen
-
-	qrCtx, cancel := context.WithCancel(m.runCtx)
 	m.qrCancel = cancel
+	m.qrDoneCh = doneCh
+	m.qrReadyCh = readyCh
+	m.qrReadyGen = gen
+	m.qrReady = false
+	m.sessionStartedAt = time.Now()
+	m.lastRefreshAt = m.sessionStartedAt
+	m.mu.Unlock()
 
 	setQRLoginState(QRStateAwaitingScan, "", "waiting for QR code from WhatsApp")
 
@@ -444,7 +551,13 @@ func (m *qrSessionManager) startQRSessionLocked() error {
 	}
 	if errors.Is(err, whatsmeow.ErrQRStoreContainsID) {
 		cancel()
-		m.qrCancel = nil
+		close(doneCh)
+		m.mu.Lock()
+		if m.qrGen == gen {
+			m.qrCancel = nil
+			m.qrDoneCh = nil
+		}
+		m.mu.Unlock()
 		setQRLoginState(QRStateAlreadyLoggedIn, "", "session already authenticated")
 		if connErr := m.client.Connect(); connErr != nil && !errors.Is(connErr, whatsmeow.ErrAlreadyConnected) {
 			setQRLoginState(QRStateError, "", fmt.Sprintf("failed to connect WhatsApp client: %v", connErr))
@@ -455,17 +568,25 @@ func (m *qrSessionManager) startQRSessionLocked() error {
 	}
 	if err != nil {
 		cancel()
-		m.qrCancel = nil
+		close(doneCh)
+		m.mu.Lock()
+		if m.qrGen == gen {
+			m.qrCancel = nil
+			m.qrDoneCh = nil
+		}
+		m.mu.Unlock()
 		setQRLoginState(QRStateError, "", fmt.Sprintf("failed to create QR channel: %v", err))
 		return fmt.Errorf("get QR channel: %w", err)
 	}
 
-	go m.consumeQR(qrCtx, gen, qrChan)
+	go m.consumeQR(qrCtx, gen, qrChan, doneCh)
 
 	if err := m.client.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
 		cancel()
-		m.qrCancel = nil
+		m.mu.Lock()
 		m.qrGen++
+		m.qrCancel = nil
+		m.mu.Unlock()
 		setQRLoginState(QRStateError, "", fmt.Sprintf("failed to connect WhatsApp client: %v", err))
 		return fmt.Errorf("connect whatsapp client: %w", err)
 	}
@@ -477,6 +598,7 @@ func (m *qrSessionManager) signalQRReady(gen uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.qrReadyGen == gen && m.qrReadyCh != nil {
+		m.qrReady = true
 		select {
 		case <-m.qrReadyCh:
 		default:
@@ -497,7 +619,9 @@ func (m *qrSessionManager) clearPairingLocked() {
 	m.pairingPhone = ""
 }
 
-func (m *qrSessionManager) consumeQR(qrCtx context.Context, gen uint64, qrChan <-chan whatsmeow.QRChannelItem) {
+func (m *qrSessionManager) consumeQR(qrCtx context.Context, gen uint64, qrChan <-chan whatsmeow.QRChannelItem, doneCh chan struct{}) {
+	defer close(doneCh)
+
 	terminalEventSeen := false
 
 	for evt := range qrChan {
@@ -539,6 +663,7 @@ func (m *qrSessionManager) consumeQR(qrCtx context.Context, gen uint64, qrChan <
 			wasPairing := m.isPairingActiveForGen(gen)
 			m.mu.Lock()
 			m.clearPairingLocked()
+			m.qrReady = false
 			m.mu.Unlock()
 			log.Printf("QR event: timeout")
 			if wasPairing {
@@ -557,6 +682,7 @@ func (m *qrSessionManager) consumeQR(qrCtx context.Context, gen uint64, qrChan <
 			terminalEventSeen = true
 			m.mu.Lock()
 			m.clearPairingLocked()
+			m.qrReady = false
 			m.mu.Unlock()
 			log.Printf("QR event: %s", evt.Event)
 			setQRLoginState(QRStateError, "", "WhatsApp client version outdated. Refreshing QR automatically...")
@@ -567,6 +693,7 @@ func (m *qrSessionManager) consumeQR(qrCtx context.Context, gen uint64, qrChan <
 			terminalEventSeen = true
 			m.mu.Lock()
 			m.clearPairingLocked()
+			m.qrReady = false
 			m.mu.Unlock()
 			log.Printf("QR event: %s", evt.Event)
 			setQRLoginState(QRStateError, "", "Enable Linked Devices (multi-device) on your phone, then click Refresh QR.")
@@ -576,6 +703,7 @@ func (m *qrSessionManager) consumeQR(qrCtx context.Context, gen uint64, qrChan <
 			terminalEventSeen = true
 			m.mu.Lock()
 			m.clearPairingLocked()
+			m.qrReady = false
 			m.mu.Unlock()
 			log.Printf("QR event: %s", evt.Event)
 			if m.client.HasSession() && (m.client.IsLoggedIn() || m.client.IsConnected()) {
@@ -594,6 +722,7 @@ func (m *qrSessionManager) consumeQR(qrCtx context.Context, gen uint64, qrChan <
 			terminalEventSeen = true
 			m.mu.Lock()
 			m.clearPairingLocked()
+			m.qrReady = false
 			m.mu.Unlock()
 			setQRLoginState(QRStateError, "", fmt.Sprintf("QR error: %v. Click Refresh QR to retry.", evt.Error))
 			log.Printf("QR error: %v", evt.Error)
@@ -609,6 +738,7 @@ func (m *qrSessionManager) consumeQR(qrCtx context.Context, gen uint64, qrChan <
 	if !terminalEventSeen && m.isCurrentGen(gen) && qrCtx.Err() == nil && !m.client.HasSession() {
 		m.mu.Lock()
 		m.clearPairingLocked()
+		m.qrReady = false
 		m.mu.Unlock()
 		if m.isViewerActive() {
 			setQRLoginState(QRStateTimeout, "", "QR connection closed. Generating a new QR code...")
