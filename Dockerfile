@@ -80,6 +80,15 @@ COPY --from=builder /out/wa-ai-agent /usr/local/bin/wa-ai-agent
 COPY --from=builder /src/internal/presentation/http/docs/swagger.json /app/internal/presentation/http/docs/swagger.json
 COPY internal/presentation/templates /app/internal/presentation/templates
 COPY assets /app/assets
+COPY skills /app/skills
+
+# Build-time guard: fail early if any required runtime binary or asset is missing
+RUN test -x /usr/local/bin/wa-ai-agent \
+    && test -s /app/internal/presentation/http/docs/swagger.json \
+    && test -f /app/skills/COMMAND_LISTS.md \
+    && test -f /app/skills/CAPABILITY.md \
+    && test -d /app/internal/presentation/templates \
+    && test -d /app/assets
 
 EXPOSE 8001
 

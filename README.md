@@ -66,17 +66,20 @@ docker compose config --services
 Before starting the full stack, you must prepare your LLM backend (Ollama, Anthropic, or OpenRouter). The recommended path is to begin with Ollama.
 
 **Environment Configurations:**
-Ensure your `.env` variables align with your deployment. Example configuration:
+Copy `.env.example` to `.env` and fill in your secrets (`ADMIN_SECRET_KEY` is required to unlock the Manager UI):
+```bash
+cp .env.example .env
+```
+Example `.env` configuration:
 ```env
-# MONGODB_URI=mongodb://mongo:27017  # Default to internal Docker Atlas. Uncomment to override.
-MONGODB_DB_NAME=wa_ai_agent
-REDIS_HOST=redis
-REDIS_PORT=6379
-REDIS_TTL=2592000
-
-GIN_SERVER_PORT=8001
-GIN_SERVER_HOST=localhost
+ADMIN_SECRET_KEY=change_me_to_a_strong_secret
+# MONGODB_URI=mongodb+srv://...  # Leave commented to use bundled Docker MongoDB (mongodb://mongo:27017)
+MONGODB_DB_NAME=wa_ai_agent_db
 APP_MODE=release
+
+# Optional: override host ports if any default port is already in use on your VPS
+# WA_AGENT_HOST_PORT=8001
+# BRAIN_HOST_PORT=8002
 ```
 
 > **Pro Tip:** If you want to use **MongoDB Atlas Cloud**, simply set your connection string in the `MONGODB_URI` variable inside `.env`. Docker will automatically prioritize your cloud database over the local container.

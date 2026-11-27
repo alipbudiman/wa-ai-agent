@@ -66,9 +66,17 @@ RUN mkdir -p /app/.agents /app/playground/runSubagent /app/uploads/documents \
 # Copy pre-built virtual environment from builder stage
 COPY --from=builder /opt/venv /opt/venv
 
-# Copy application source last to maximize cache hits on code edits
+# Copy application source and runtime skill/instruction docs last for optimal cache hits
 COPY .claude /app/.claude
+COPY skills /app/skills
+COPY AGENTS.md CLAUDE.md /app/
 COPY brain /app/brain
+
+# Build-time guard: fail early if core Python imports or required runtime docs are missing
+RUN test -f /app/brain/app.py \
+    && test -f /app/skills/CAPABILITY.md \
+    && test -f /app/skills/COMMAND_LISTS.md \
+    && /opt/venv/bin/python -c "import fastapi, uvicorn, langgraph, pymongo"
 
 EXPOSE 8000
 
