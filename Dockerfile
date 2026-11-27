@@ -79,7 +79,6 @@ COPY --from=builder /out/wa-ai-agent /usr/local/bin/wa-ai-agent
 COPY --from=builder /src/internal/presentation/http/docs/swagger.json /app/internal/presentation/http/docs/swagger.json
 COPY internal/presentation/templates /app/internal/presentation/templates
 COPY assets /app/assets
-COPY static /app/static
 
 EXPOSE 8001
 
