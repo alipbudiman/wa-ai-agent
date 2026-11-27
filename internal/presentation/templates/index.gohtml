@@ -284,7 +284,7 @@
 		}
 
 		.qr-panel {
-			max-width: 460px;
+			max-width: 480px;
 			margin: 0 auto;
 			padding: 0.95rem;
 			border-radius: 0.75rem;
@@ -292,24 +292,39 @@
 			background: linear-gradient(160deg, rgba(19, 19, 19, 0.96), rgba(10, 10, 10, 0.96));
 		}
 
+		/* Keep square strictly within inscribed circle limit (<= 70.7%) so QR finder corners never clip */
 		.qr-core-canvas {
-			width: min(78%, 320px);
+			width: min(64%, 268px);
 			aspect-ratio: 1 / 1;
-			padding: 0.45rem;
+			padding: 0.75rem;
 			border-radius: 0.7rem;
 			border: 1px solid rgba(0, 229, 255, 0.4);
 			background: rgba(255, 255, 255, 0.05);
 			display: grid;
 			place-items: center;
+			position: relative;
+			z-index: 2;
+		}
+
+		/* Solid white quiet zone required by WhatsApp mobile QR scanner */
+		.qr-core-canvas.has-qr {
+			background: #ffffff;
+			border: 2px solid #ffffff;
+			padding: 14px;
+			box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
 		}
 
 		.qr-core-canvas img,
 		.qr-core-canvas canvas {
-			max-width: 100%;
-			height: auto;
-			border-radius: 0.35rem;
+			width: 100% !important;
+			height: 100% !important;
+			object-fit: contain;
+			image-rendering: pixelated;
+			image-rendering: crisp-edges;
 			background: #ffffff;
-			padding: 0.35rem;
+			padding: 0;
+			border-radius: 0;
+			display: block;
 		}
 
 		.qr-placeholder {
@@ -319,6 +334,113 @@
 			letter-spacing: 0.03em;
 			text-transform: uppercase;
 			padding: 0.4rem;
+		}
+
+		.pair-code-box {
+			display: flex;
+			flex-direction: column;
+			align-items: center;
+			justify-content: center;
+			gap: 0.45rem;
+			width: 100%;
+			padding: 0.5rem;
+			text-align: center;
+		}
+
+		.pair-code-label {
+			font-family: var(--font-mono);
+			font-size: 0.7rem !important;
+			letter-spacing: 0.1em;
+			text-transform: uppercase;
+			color: var(--color-cyan);
+		}
+
+		.pair-code-value {
+			font-family: var(--font-mono);
+			font-size: clamp(1.35rem, 3vw, 1.7rem) !important;
+			font-weight: 700;
+			letter-spacing: 0.12em;
+			color: var(--color-accent);
+			background: rgba(212, 237, 49, 0.1);
+			border: 1px solid rgba(212, 237, 49, 0.5);
+			border-radius: 0.55rem;
+			padding: 0.45rem 0.75rem;
+			user-select: all;
+		}
+
+		.pair-code-sub {
+			font-family: var(--font-mono);
+			font-size: 0.68rem !important;
+			color: #b7c8cd;
+			line-height: 1.35;
+		}
+
+		.pair-code-copy-btn {
+			border: 1px solid rgba(0, 229, 255, 0.5);
+			background: rgba(0, 229, 255, 0.14);
+			color: #e2fbff;
+			border-radius: 0.45rem;
+			padding: 0.25rem 0.65rem;
+			font-family: var(--font-mono);
+			font-size: 0.72rem !important;
+			text-transform: uppercase;
+			cursor: pointer;
+		}
+
+		.pair-code-copy-btn:hover {
+			background: rgba(0, 229, 255, 0.26);
+		}
+
+		.pair-phone-form {
+			margin-top: 0.75rem;
+			padding-top: 0.75rem;
+			border-top: 1px dashed rgba(255, 255, 255, 0.14);
+		}
+
+		.pair-phone-row {
+			display: flex;
+			gap: 0.45rem;
+		}
+
+		.pair-phone-input {
+			flex: 1;
+			min-width: 0;
+			background: rgba(255, 255, 255, 0.06);
+			border: 1px solid rgba(255, 255, 255, 0.2);
+			border-radius: 0.55rem;
+			padding: 0.45rem 0.65rem;
+			color: #ffffff;
+			font-family: var(--font-mono);
+			font-size: 0.85rem !important;
+		}
+
+		.pair-phone-input:focus {
+			outline: none;
+			border-color: rgba(212, 237, 49, 0.75);
+			box-shadow: 0 0 0 0.18rem rgba(212, 237, 49, 0.15);
+		}
+
+		.pair-phone-btn {
+			border: 1px solid rgba(212, 237, 49, 0.65);
+			border-radius: 0.55rem;
+			padding: 0.45rem 0.75rem;
+			font-family: var(--font-mono);
+			font-size: 0.78rem !important;
+			text-transform: uppercase;
+			color: #f6ffd2;
+			background: rgba(212, 237, 49, 0.16);
+			white-space: nowrap;
+			transition: all 0.2s ease;
+		}
+
+		.pair-phone-btn:hover:not(:disabled) {
+			background: rgba(212, 237, 49, 0.28);
+			color: #ffffff;
+		}
+
+		.pair-phone-btn:disabled {
+			opacity: 0.55;
+			cursor: not-allowed;
 		}
 
 		.qr-status-text {
@@ -339,6 +461,10 @@
 		.qr-status-text[data-state="connected"],
 		.qr-status-text[data-state="already_logged_in"] {
 			color: #dbf7a2;
+		}
+
+		.qr-status-text[data-state="pairing_code"] {
+			color: #d4ed31;
 		}
 
 		.qr-status-text[data-state="timeout"],
@@ -487,14 +613,29 @@
 						</div>
 					</div>
 					<div class="qr-panel mt-2">
-						<p class="menu-label mb-2">[ bot auth ] qr login</p>
+						<p class="menu-label mb-2">[ bot auth ] qr &amp; pairing code login</p>
 						<p id="qrStatusText" class="qr-status-text" data-state="idle">Checking WhatsApp session...</p>
-						<p class="qr-status-hint mb-2">Auto-refresh every 2 seconds while waiting for scan.</p>
+						<p class="qr-status-hint mb-2">Auto-refresh every 2 seconds while waiting for scan or pairing code.</p>
 						<div class="hub-switch-group" role="group" aria-label="Hub visual mode switch">
 							<button id="switchToHubBtn" type="button" class="hub-switch-btn active">The Hub</button>
 							<button id="switchToQRBtn" type="button" class="hub-switch-btn">QR Login</button>
 							<button id="refreshQRBtn" type="button" class="hub-switch-btn hub-switch-btn-refresh d-none">Refresh QR</button>
 						</div>
+						<form id="pairPhoneForm" class="pair-phone-form d-none" novalidate>
+							<p class="qr-status-hint mb-2">Or link with phone number (international format, e.g. 6281234567890):</p>
+							<div class="pair-phone-row">
+								<input
+									id="pairPhoneInput"
+									type="tel"
+									class="pair-phone-input"
+									placeholder="6281234567890"
+									autocomplete="off"
+									inputmode="numeric"
+									aria-label="WhatsApp phone number in international format"
+								/>
+								<button id="pairPhoneBtn" type="submit" class="pair-phone-btn">Pair Code</button>
+							</div>
+						</form>
 					</div>
 				</article>
 			</section>
@@ -527,17 +668,23 @@
 		const qrStatusText = document.getElementById("qrStatusText");
 		const qrStatusEndpoint = "/api/bot/qr/status";
 		const qrRefreshEndpoint = "/api/bot/qr/refresh";
+		const qrPairPhoneEndpoint = "/api/bot/qr/pair-phone";
 		const hubVisualLayer = document.getElementById("hubVisualLayer");
 		const qrVisualLayer = document.getElementById("qrVisualLayer");
 		const switchToHubBtn = document.getElementById("switchToHubBtn");
 		const switchToQRBtn = document.getElementById("switchToQRBtn");
 		const refreshQRBtn = document.getElementById("refreshQRBtn");
+		const pairPhoneForm = document.getElementById("pairPhoneForm");
+		const pairPhoneInput = document.getElementById("pairPhoneInput");
+		const pairPhoneBtn = document.getElementById("pairPhoneBtn");
 
 		let qrPollingTimer = null;
 		let lastQRCode = "";
+		let lastPairingCode = "";
 		let lastQRState = "";
 		let isManualVisualMode = false;
 		let isRefreshingQR = false;
+		let isPairingPhone = false;
 
 		function setActiveSwitchButton(mode) {
 			switchToHubBtn.classList.toggle("active", mode === "hub");
@@ -557,16 +704,21 @@
 			setActiveSwitchButton("hub");
 		}
 
-		function syncRefreshButton(state, canRefresh) {
+		function syncAuthControls(state, canRefresh) {
 			const normalizedState = String(state || "idle").toLowerCase();
 			const connected = normalizedState === "connected" || normalizedState === "already_logged_in";
-			const showRefresh = !connected && (Boolean(canRefresh) || normalizedState !== "idle");
-			refreshQRBtn.classList.toggle("d-none", !showRefresh);
-			refreshQRBtn.disabled = isRefreshingQR;
+			const showControls = !connected && (Boolean(canRefresh) || normalizedState !== "idle");
+
+			refreshQRBtn.classList.toggle("d-none", !showControls);
+			refreshQRBtn.disabled = isRefreshingQR || isPairingPhone;
 			refreshQRBtn.textContent = isRefreshingQR ? "Refreshing..." : "Refresh QR";
+
+			pairPhoneForm.classList.toggle("d-none", !showControls);
+			pairPhoneBtn.disabled = isPairingPhone || isRefreshingQR;
+			pairPhoneBtn.textContent = isPairingPhone ? "Pairing..." : "Pair Code";
 		}
 
-		function syncVisualWithQRState(state, hasQRCode) {
+		function syncVisualWithQRState(state, hasVisualAuth) {
 			const normalizedState = String(state || "idle").toLowerCase();
 
 			if (normalizedState === "connected" || normalizedState === "already_logged_in") {
@@ -580,13 +732,14 @@
 
 			if (
 				normalizedState === "scan_required" ||
+				normalizedState === "pairing_code" ||
 				normalizedState === "awaiting_scan" ||
 				normalizedState === "initializing" ||
 				normalizedState === "timeout" ||
 				normalizedState === "logged_out" ||
 				normalizedState === "error" ||
 				normalizedState === "qr_event" ||
-				hasQRCode
+				hasVisualAuth
 			) {
 				setVisualMode("qr");
 				return;
@@ -596,6 +749,7 @@
 		}
 
 		function clearQRCodeCanvas() {
+			qrCodeCanvas.classList.remove("has-qr");
 			qrCodeCanvas.innerHTML = "";
 		}
 
@@ -611,12 +765,55 @@
 			} else if (state === "logged_out") {
 				placeholder.textContent = "Session logged out. Generating new QR...";
 			} else if (state === "error") {
-				placeholder.textContent = "Unable to load QR code. Click Refresh QR to retry.";
+				placeholder.textContent = "Unable to load QR code. Click Refresh QR or use Pair Code.";
 			} else {
 				placeholder.textContent = "Waiting for QR code...";
 			}
 
 			qrCodeCanvas.appendChild(placeholder);
+		}
+
+		function renderPairingCode(pairingCode, pairingPhone) {
+			clearQRCodeCanvas();
+
+			const box = document.createElement("div");
+			box.className = "pair-code-box";
+
+			const label = document.createElement("div");
+			label.className = "pair-code-label";
+			label.textContent = "Pairing Code";
+
+			const value = document.createElement("div");
+			value.className = "pair-code-value";
+			value.textContent = pairingCode;
+
+			const copyBtn = document.createElement("button");
+			copyBtn.type = "button";
+			copyBtn.className = "pair-code-copy-btn";
+			copyBtn.textContent = "Copy Code";
+			copyBtn.addEventListener("click", async () => {
+				try {
+					await navigator.clipboard.writeText(pairingCode);
+					copyBtn.textContent = "Copied!";
+					window.setTimeout(() => {
+						copyBtn.textContent = "Copy Code";
+					}, 1600);
+				} catch (_) {
+					showComingSoon(`Pairing code: ${pairingCode}`);
+				}
+			});
+
+			const sub = document.createElement("div");
+			sub.className = "pair-code-sub";
+			sub.textContent = pairingPhone
+				? `Phone ${pairingPhone}: WhatsApp > Linked Devices > Link with phone number`
+				: "WhatsApp > Linked Devices > Link with phone number";
+
+			box.appendChild(label);
+			box.appendChild(value);
+			box.appendChild(copyBtn);
+			box.appendChild(sub);
+			qrCodeCanvas.appendChild(box);
 		}
 
 		function renderQRCode(qrCode) {
@@ -632,13 +829,17 @@
 				return;
 			}
 
+			qrCodeCanvas.classList.add("has-qr");
+
+			// Use CorrectLevel.L (matches WhatsApp Web / qrterminal.L) so ~240-byte
+			// WhatsApp QR strings render with larger, crisp, easily scannable modules.
 			new window.QRCode(qrCodeCanvas, {
 				text: qrCode,
-				width: 220,
-				height: 220,
-				colorDark: "#0b0b0b",
+				width: 240,
+				height: 240,
+				colorDark: "#000000",
 				colorLight: "#ffffff",
-				correctLevel: window.QRCode.CorrectLevel.M,
+				correctLevel: window.QRCode.CorrectLevel.L,
 			});
 		}
 
@@ -655,6 +856,9 @@
 				case "scan_required":
 					qrStatusText.textContent = "Scan this QR code using WhatsApp mobile app.";
 					break;
+				case "pairing_code":
+					qrStatusText.textContent = "Enter the pairing code in WhatsApp > Linked Devices.";
+					break;
 				case "timeout":
 					qrStatusText.textContent = "QR code expired. Refreshing automatically or click Refresh QR.";
 					break;
@@ -666,7 +870,7 @@
 					qrStatusText.textContent = "Bot is connected. QR scan is not required.";
 					break;
 				case "error":
-					qrStatusText.textContent = "Failed to load QR status from server. Click Refresh QR to retry.";
+					qrStatusText.textContent = "Failed to load QR status from server. Click Refresh QR or use Pair Code.";
 					break;
 				default:
 					qrStatusText.textContent = "Waiting for WhatsApp login status...";
@@ -693,15 +897,23 @@
 		function applyQRPayload(qrPayload) {
 			const nextState = String(qrPayload.state || "idle");
 			const nextCode = String(qrPayload.code || "");
+			const nextPairingCode = String(qrPayload.pairing_code || "");
+			const nextPairingPhone = String(qrPayload.pairing_phone || "");
 			const nextMessage = String(qrPayload.message || "");
 			const canRefresh = Boolean(qrPayload.can_refresh);
 
 			setQRStatus(nextState, nextMessage);
-			syncRefreshButton(nextState, canRefresh);
-			syncVisualWithQRState(nextState, Boolean(nextCode));
+			syncAuthControls(nextState, canRefresh);
+			syncVisualWithQRState(nextState, Boolean(nextCode || nextPairingCode));
 
-			if (nextState !== lastQRState || nextCode !== lastQRCode) {
-				if (nextCode) {
+			if (
+				nextState !== lastQRState ||
+				nextCode !== lastQRCode ||
+				nextPairingCode !== lastPairingCode
+			) {
+				if (nextState === "pairing_code" && nextPairingCode) {
+					renderPairingCode(nextPairingCode, nextPairingPhone);
+				} else if (nextCode) {
 					renderQRCode(nextCode);
 				} else {
 					renderQRPlaceholder(nextState);
@@ -709,6 +921,7 @@
 
 				lastQRState = nextState;
 				lastQRCode = nextCode;
+				lastPairingCode = nextPairingCode;
 			}
 
 			if (nextState === "connected" || nextState === "already_logged_in") {
@@ -719,7 +932,7 @@
 		}
 
 		async function requestQRRefresh() {
-			if (isRefreshingQR) {
+			if (isRefreshingQR || isPairingPhone) {
 				return;
 			}
 
@@ -728,7 +941,7 @@
 			setVisualMode("qr");
 			setQRStatus("awaiting_scan", "Requesting a fresh QR code from WhatsApp...");
 			renderQRPlaceholder("awaiting_scan");
-			syncRefreshButton("awaiting_scan", true);
+			syncAuthControls("awaiting_scan", true);
 			startQRPolling();
 
 			try {
@@ -748,6 +961,7 @@
 
 				if (payload && payload.success && payload.data) {
 					lastQRCode = "";
+					lastPairingCode = "";
 					lastQRState = "";
 					applyQRPayload(payload.data);
 				}
@@ -756,8 +970,64 @@
 				renderQRPlaceholder("error");
 			} finally {
 				isRefreshingQR = false;
-				syncRefreshButton(lastQRState || "awaiting_scan", true);
+				syncAuthControls(lastQRState || "awaiting_scan", true);
 				window.setTimeout(fetchQRStatus, 500);
+			}
+		}
+
+		async function requestPhonePairing(event) {
+			if (event) {
+				event.preventDefault();
+			}
+			if (isPairingPhone || isRefreshingQR) {
+				return;
+			}
+
+			const phone = (pairPhoneInput.value || "").trim();
+			if (!phone) {
+				showComingSoon("Masukkan nomor WhatsApp format internasional dulu (contoh: 6281234567890).");
+				pairPhoneInput.focus();
+				return;
+			}
+
+			isPairingPhone = true;
+			isManualVisualMode = false;
+			setVisualMode("qr");
+			setQRStatus("awaiting_scan", `Generating WhatsApp pairing code for ${phone}...`);
+			renderQRPlaceholder("awaiting_scan");
+			syncAuthControls("awaiting_scan", true);
+			startQRPolling();
+
+			try {
+				const response = await fetch(qrPairPhoneEndpoint, {
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						Accept: "application/json",
+						"Cache-Control": "no-cache",
+					},
+					body: JSON.stringify({ phone }),
+				});
+
+				const payload = await response.json().catch(() => null);
+				if (!response.ok) {
+					const errMsg = (payload && (payload.message || payload.error)) || `status ${response.status}`;
+					throw new Error(errMsg);
+				}
+
+				if (payload && payload.success && payload.data) {
+					lastQRCode = "";
+					lastPairingCode = "";
+					lastQRState = "";
+					applyQRPayload(payload.data);
+				}
+			} catch (error) {
+				setQRStatus("error", `Pairing code failed: ${error.message || "unknown error"}`);
+				renderQRPlaceholder("error");
+			} finally {
+				isPairingPhone = false;
+				syncAuthControls(lastQRState || "awaiting_scan", true);
+				window.setTimeout(fetchQRStatus, 1000);
 			}
 		}
 
@@ -784,7 +1054,7 @@
 				applyQRPayload(qrPayload);
 			} catch (error) {
 				setQRStatus("error", "Failed to sync QR status. Retrying...");
-				syncRefreshButton("error", true);
+				syncAuthControls("error", true);
 				renderQRPlaceholder("error");
 			}
 		}
@@ -829,7 +1099,7 @@
 		switchToQRBtn.addEventListener("click", () => {
 			isManualVisualMode = true;
 			setVisualMode("qr");
-			if (!lastQRCode) {
+			if (!lastQRCode && !lastPairingCode) {
 				renderQRPlaceholder(lastQRState);
 			}
 			startQRPolling();
@@ -839,6 +1109,8 @@
 		refreshQRBtn.addEventListener("click", () => {
 			requestQRRefresh();
 		});
+
+		pairPhoneForm.addEventListener("submit", requestPhonePairing);
 
 		fetchQRStatus();
 		startQRPolling();

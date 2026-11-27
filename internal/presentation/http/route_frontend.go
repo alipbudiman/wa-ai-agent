@@ -3,6 +3,7 @@ package route
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -561,6 +562,31 @@ func FrontendRouter(manager ports.Manager, chatCompleter ports.ChatCompleter, cf
 			return
 		}
 		SuccessHTTPResp(c, http.StatusOK, "QR login session refreshed", state)
+	})
+
+	router.POST("/api/bot/qr/pair-phone", func(c *gin.Context) {
+		var req struct {
+			Phone string `json:"phone" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, "phone number is required in international format (e.g. 6281234567890)")
+			return
+		}
+
+		state, err := eventsrunner.PairPhoneLogin(c.Request.Context(), req.Phone)
+		if err != nil {
+			statusCode := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, eventsrunner.ErrInvalidPairingPhone):
+				statusCode = http.StatusBadRequest
+			case errors.Is(err, eventsrunner.ErrQRRunnerUnavailable):
+				statusCode = http.StatusServiceUnavailable
+			}
+			ErrorHTTPResp(c, statusCode, err.Error())
+			return
+		}
+
+		SuccessHTTPResp(c, http.StatusOK, "Pairing code generated", state)
 	})
 
 	router.GET("/artifacts/process-diagram/mermaid", func(c *gin.Context) {

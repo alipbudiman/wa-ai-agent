@@ -2,6 +2,7 @@ package eventsrunner
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,10 @@ type fakeQRClient struct {
 	loggedIn        bool
 	connectCalls    int
 	disconnectCalls int
+	pairPhoneCalls  int
+	lastPairedPhone string
+	pairCodeToEmit  string
+	pairErr         error
 	qrChannels      []chan whatsmeow.QRChannelItem
 }
 
@@ -50,6 +55,20 @@ func (f *fakeQRClient) GetQRChannel(_ context.Context) (<-chan whatsmeow.QRChann
 	ch := make(chan whatsmeow.QRChannelItem, 8)
 	f.qrChannels = append(f.qrChannels, ch)
 	return ch, nil
+}
+
+func (f *fakeQRClient) PairPhone(_ context.Context, phone string, _ bool, _ whatsmeow.PairClientType, _ string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pairPhoneCalls++
+	f.lastPairedPhone = phone
+	if f.pairErr != nil {
+		return "", f.pairErr
+	}
+	if f.pairCodeToEmit != "" {
+		return f.pairCodeToEmit, nil
+	}
+	return "ABCD1234", nil
 }
 
 func (f *fakeQRClient) Connect() error {
@@ -98,6 +117,7 @@ func newTestQRManager(client qrSessionClient) *qrSessionManager {
 	m.clientOutdatedRetryDelay = 40 * time.Millisecond
 	m.viewerActiveWindow = 2 * time.Second
 	m.autoWakeCooldown = 20 * time.Millisecond
+	m.pairReadyTimeout = 2 * time.Second
 	return m
 }
 
@@ -114,18 +134,15 @@ func TestQRManager_DoesNotMarkConnectedPrematurelyAndHandlesSuccess(t *testing.T
 		t.Fatalf("Start failed: %v", err)
 	}
 
-	// Connecting without Store.ID must remain awaiting_scan (not prematurely connected).
 	if st := GetQRLoginState(); st.State != QRStateAwaitingScan {
 		t.Fatalf("expected state %q right after Start, got %q", QRStateAwaitingScan, st.State)
 	}
 
-	// Unauthenticated Connected event must NOT flip state to connected.
 	mgr.HandleLifecycleEvent(&events.Connected{})
 	if st := GetQRLoginState(); st.State == QRStateConnected {
 		t.Fatalf("unauthenticated Connected event must not set state=connected")
 	}
 
-	// Receive QR code.
 	ch := client.channel(0)
 	ch <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "QR-CODE-1", Timeout: 30 * time.Second}
 	waitForCondition(t, time.Second, func() bool {
@@ -133,7 +150,6 @@ func TestQRManager_DoesNotMarkConnectedPrematurelyAndHandlesSuccess(t *testing.T
 		return st.State == QRStateScanRequired && st.Code == "QR-CODE-1" && st.CanRefresh
 	}, "scan_required with QR-CODE-1")
 
-	// Pairing succeeds.
 	ch <- whatsmeow.QRChannelSuccess
 	close(ch)
 	waitForCondition(t, time.Second, func() bool {
@@ -155,10 +171,8 @@ func TestQRManager_TimeoutAutoRefreshesWhenViewerIsActive(t *testing.T) {
 		t.Fatalf("Start failed: %v", err)
 	}
 
-	// Simulate user actively viewing the QR page.
 	mgr.NotifyViewerActive()
 
-	// Emit initial QR, then timeout.
 	ch0 := client.channel(0)
 	ch0 <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "QR-1"}
 	waitForCondition(t, time.Second, func() bool {
@@ -168,7 +182,6 @@ func TestQRManager_TimeoutAutoRefreshesWhenViewerIsActive(t *testing.T) {
 	ch0 <- whatsmeow.QRChannelTimeout
 	close(ch0)
 
-	// Because viewer is active, manager must automatically open a 2nd QR channel.
 	waitForCondition(t, time.Second, func() bool {
 		return client.channelCount() >= 2
 	}, "auto-refresh opens second QR channel after timeout")
@@ -194,7 +207,6 @@ func TestQRManager_TimeoutWhenIdleWakesUpWhenViewerOpensPage(t *testing.T) {
 		t.Fatalf("Start failed: %v", err)
 	}
 
-	// No viewer has polled /api/bot/qr/status -> timeout should stay idle (no reconnect spam).
 	ch0 := client.channel(0)
 	ch0 <- whatsmeow.QRChannelTimeout
 	close(ch0)
@@ -209,7 +221,6 @@ func TestQRManager_TimeoutWhenIdleWakesUpWhenViewerOpensPage(t *testing.T) {
 		t.Fatalf("expected no background reconnect while idle, got %d channels", got)
 	}
 
-	// Now user opens dashboard -> NotifyViewerActive wakes up a fresh QR session.
 	mgr.NotifyViewerActive()
 	waitForCondition(t, time.Second, func() bool {
 		return client.channelCount() >= 2
@@ -242,7 +253,6 @@ func TestQRManager_ManualRefreshReplacesStuckQRAndIgnoresStaleChannel(t *testing
 		return GetQRLoginState().Code == "QR-OLD"
 	}, "QR-OLD shown")
 
-	// User clicks Refresh QR while QR-OLD is displayed.
 	time.Sleep(30 * time.Millisecond)
 	if _, err := mgr.Refresh(ctx, true); err != nil {
 		t.Fatalf("manual Refresh failed: %v", err)
@@ -251,7 +261,6 @@ func TestQRManager_ManualRefreshReplacesStuckQRAndIgnoresStaleChannel(t *testing
 		t.Fatalf("expected 2 QR channels after manual refresh, got %d", client.channelCount())
 	}
 
-	// Stale timeout from old channel must NOT overwrite new session state.
 	ch0 <- whatsmeow.QRChannelTimeout
 	close(ch0)
 	time.Sleep(50 * time.Millisecond)
@@ -280,7 +289,6 @@ func TestQRManager_LoggedOutTransitionsAndRecovers(t *testing.T) {
 		t.Fatalf("expected connected for existing session, got %q", st.State)
 	}
 
-	// Simulate remote logout from phone (whatsmeow clears session ID).
 	client.mu.Lock()
 	client.hasSession = false
 	client.loggedIn = false
@@ -290,8 +298,81 @@ func TestQRManager_LoggedOutTransitionsAndRecovers(t *testing.T) {
 	mgr.NotifyViewerActive()
 	mgr.HandleLifecycleEvent(&events.LoggedOut{})
 
-	// Manager should auto-generate a new QR session.
 	waitForCondition(t, time.Second, func() bool {
 		return client.channelCount() >= 1
 	}, "new QR session started after LoggedOut")
+}
+
+func TestQRManager_PairPhoneValidationAndFullFlow(t *testing.T) {
+	client := &fakeQRClient{pairCodeToEmit: "WXYZ9876"}
+	mgr := newTestQRManager(client)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		mgr.Stop()
+		cancel()
+	}()
+
+	if err := mgr.Start(ctx); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	// Reject local number starting with 0 or too short.
+	if _, err := mgr.PairPhone(ctx, "08123456789"); !errors.Is(err, ErrInvalidPairingPhone) {
+		t.Fatalf("expected ErrInvalidPairingPhone for leading 0, got %v", err)
+	}
+	if _, err := mgr.PairPhone(ctx, "123"); !errors.Is(err, ErrInvalidPairingPhone) {
+		t.Fatalf("expected ErrInvalidPairingPhone for short number, got %v", err)
+	}
+
+	// Start PairPhone in goroutine and deliver the initial QR event on the fresh channel.
+	doneCh := make(chan QRLoginState, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		st, err := mgr.PairPhone(ctx, "+62 812-3456-7890")
+		if err != nil {
+			errCh <- err
+			return
+		}
+		doneCh <- st
+	}()
+
+	// Wait for PairPhone to open the 2nd QR channel, then send first QR frame so handshake is ready.
+	waitForCondition(t, time.Second, func() bool {
+		return client.channelCount() >= 2
+	}, "PairPhone opens fresh QR channel")
+
+	ch1 := client.channel(1)
+	ch1 <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "BG-QR-1"}
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("PairPhone failed: %v", err)
+	case st := <-doneCh:
+		if st.State != QRStatePairingCode {
+			t.Fatalf("expected state %q, got %q", QRStatePairingCode, st.State)
+		}
+		if st.PairingCode != "WXYZ-9876" {
+			t.Fatalf("expected formatted pairing code WXYZ-9876, got %q", st.PairingCode)
+		}
+		if st.PairingPhone != "6281234567890" {
+			t.Fatalf("expected normalized phone 6281234567890, got %q", st.PairingPhone)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for PairPhone response")
+	}
+
+	// Subsequent QR code rotation must NOT clobber the displayed pairing code!
+	ch1 <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "BG-QR-2"}
+	time.Sleep(50 * time.Millisecond)
+	if st := GetQRLoginState(); st.State != QRStatePairingCode || st.PairingCode != "WXYZ-9876" {
+		t.Fatalf("pairing code was overwritten by background QR rotation: %+v", st)
+	}
+
+	// When user finishes typing code on phone, QRChannelSuccess transitions to connected.
+	ch1 <- whatsmeow.QRChannelSuccess
+	close(ch1)
+	waitForCondition(t, time.Second, func() bool {
+		st := GetQRLoginState()
+		return st.State == QRStateConnected && st.PairingCode == ""
+	}, "connected after phone pairing succeeds")
 }

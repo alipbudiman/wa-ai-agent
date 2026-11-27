@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"runtime"
 
 	appconfig "github.com/alipbudiman/wa-ai-agent.git/internal/config"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite"
 
@@ -124,7 +121,7 @@ func ClientRunner(cfg Config) (*Runner, error) {
 }
 
 func (r *Runner) Run(ctx context.Context) error {
-	store.DeviceProps.Os = proto.String(cases.Title(language.English).String(fmt.Sprintf("Chrome (%v)", runtime.GOOS)))
+	store.DeviceProps.Os = proto.String(pairClientDisplayName())
 	store.DeviceProps.RequireFullSync = proto.Bool(r.appConfig.WhatsApp.RequireFullSync())
 	setQRLoginState(QRStateInitializing, "", "starting WhatsApp connection")
 
@@ -144,7 +141,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.versionFallback.ApplyStartupVersionOverride()
 	}
 
-	registerQRController(r.qrManager.Refresh, r.qrManager.NotifyViewerActive)
+	registerQRController(r.qrManager.Refresh, r.qrManager.PairPhone, r.qrManager.NotifyViewerActive)
 	defer clearQRController()
 
 	if err := r.qrManager.Start(ctx); err != nil {

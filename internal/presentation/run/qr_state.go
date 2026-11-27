@@ -12,6 +12,7 @@ const (
 	QRStateInitializing    = "initializing"
 	QRStateAwaitingScan    = "awaiting_scan"
 	QRStateScanRequired    = "scan_required"
+	QRStatePairingCode     = "pairing_code"
 	QRStateTimeout         = "timeout"
 	QRStateLoggedOut       = "logged_out"
 	QRStateConnected       = "connected"
@@ -22,24 +23,31 @@ const (
 	QRStateDisconnected    = "disconnected"
 )
 
-var errQRRunnerUnavailable = errors.New("whatsapp runner is not active yet")
+var (
+	ErrQRRunnerUnavailable = errors.New("whatsapp runner is not active yet")
+	ErrInvalidPairingPhone = errors.New("phone number must use international format without leading 0 or + (e.g. 6281234567890)")
+)
 
 type QRLoginState struct {
-	State      string `json:"state"`
-	Code       string `json:"code,omitempty"`
-	Message    string `json:"message,omitempty"`
-	CanRefresh bool   `json:"can_refresh"`
-	ExpiresAt  string `json:"expires_at,omitempty"`
-	UpdatedAt  string `json:"updated_at"`
+	State        string `json:"state"`
+	Code         string `json:"code,omitempty"`
+	PairingCode  string `json:"pairing_code,omitempty"`
+	PairingPhone string `json:"pairing_phone,omitempty"`
+	Message      string `json:"message,omitempty"`
+	CanRefresh   bool   `json:"can_refresh"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 type qrRefreshFunc func(ctx context.Context, force bool) (QRLoginState, error)
+type qrPairPhoneFunc func(ctx context.Context, phone string) (QRLoginState, error)
 type qrViewerActiveFunc func()
 
 type qrLoginStateStore struct {
 	mu             sync.RWMutex
 	state          QRLoginState
 	refreshFn      qrRefreshFunc
+	pairPhoneFn    qrPairPhoneFunc
 	viewerActiveFn qrViewerActiveFunc
 }
 
@@ -54,7 +62,7 @@ var globalQRLoginState = &qrLoginStateStore{
 
 func isQRStateRefreshable(state string) bool {
 	switch state {
-	case QRStateScanRequired, QRStateAwaitingScan, QRStateTimeout, QRStateLoggedOut, QRStateError, QRStateQREvent, QRStateDisconnected:
+	case QRStateScanRequired, QRStatePairingCode, QRStateAwaitingScan, QRStateTimeout, QRStateLoggedOut, QRStateError, QRStateQREvent, QRStateDisconnected:
 		return true
 	default:
 		return false
@@ -62,10 +70,14 @@ func isQRStateRefreshable(state string) bool {
 }
 
 func setQRLoginState(state, code, message string) {
-	setQRLoginStateWithExpiry(state, code, message, time.Time{})
+	setQRLoginStateFull(state, code, "", "", message, time.Time{})
 }
 
 func setQRLoginStateWithExpiry(state, code, message string, expiresAt time.Time) {
+	setQRLoginStateFull(state, code, "", "", message, expiresAt)
+}
+
+func setQRLoginStateFull(state, code, pairingCode, pairingPhone, message string, expiresAt time.Time) {
 	globalQRLoginState.mu.Lock()
 	defer globalQRLoginState.mu.Unlock()
 
@@ -75,12 +87,14 @@ func setQRLoginStateWithExpiry(state, code, message string, expiresAt time.Time)
 	}
 
 	globalQRLoginState.state = QRLoginState{
-		State:      state,
-		Code:       code,
-		Message:    message,
-		CanRefresh: isQRStateRefreshable(state),
-		ExpiresAt:  expiresStr,
-		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+		State:        state,
+		Code:         code,
+		PairingCode:  pairingCode,
+		PairingPhone: pairingPhone,
+		Message:      message,
+		CanRefresh:   isQRStateRefreshable(state),
+		ExpiresAt:    expiresStr,
+		UpdatedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
 }
 
@@ -91,16 +105,17 @@ func GetQRLoginState() QRLoginState {
 	return globalQRLoginState.state
 }
 
-func registerQRController(refreshFn qrRefreshFunc, viewerActiveFn qrViewerActiveFunc) {
+func registerQRController(refreshFn qrRefreshFunc, pairPhoneFn qrPairPhoneFunc, viewerActiveFn qrViewerActiveFunc) {
 	globalQRLoginState.mu.Lock()
 	defer globalQRLoginState.mu.Unlock()
 
 	globalQRLoginState.refreshFn = refreshFn
+	globalQRLoginState.pairPhoneFn = pairPhoneFn
 	globalQRLoginState.viewerActiveFn = viewerActiveFn
 }
 
 func clearQRController() {
-	registerQRController(nil, nil)
+	registerQRController(nil, nil, nil)
 }
 
 // RefreshQRLogin triggers a fresh WhatsApp QR login session on demand (used by
@@ -112,10 +127,24 @@ func RefreshQRLogin(ctx context.Context) (QRLoginState, error) {
 	globalQRLoginState.mu.RUnlock()
 
 	if fn == nil {
-		return GetQRLoginState(), errQRRunnerUnavailable
+		return GetQRLoginState(), ErrQRRunnerUnavailable
 	}
 
 	return fn(ctx, true)
+}
+
+// PairPhoneLogin requests an 8-character WhatsApp companion pairing code for
+// the provided international phone number (used by POST /api/bot/qr/pair-phone).
+func PairPhoneLogin(ctx context.Context, phone string) (QRLoginState, error) {
+	globalQRLoginState.mu.RLock()
+	fn := globalQRLoginState.pairPhoneFn
+	globalQRLoginState.mu.RUnlock()
+
+	if fn == nil {
+		return GetQRLoginState(), ErrQRRunnerUnavailable
+	}
+
+	return fn(ctx, phone)
 }
 
 // NotifyQRViewerActive records that a dashboard viewer is actively polling
