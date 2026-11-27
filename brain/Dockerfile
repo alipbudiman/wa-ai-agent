@@ -69,7 +69,7 @@ COPY --from=builder /opt/venv /opt/venv
 # Copy application source and runtime skill/instruction docs last for optimal cache hits
 COPY .claude /app/.claude
 COPY skills /app/skills
-COPY AGENTS.md CLAUDE.md /app/
+COPY AGENTS.md /app/AGENTS.md
 COPY brain /app/brain
 
 # Build-time guard: fail early if core Python imports or required runtime docs are missing
