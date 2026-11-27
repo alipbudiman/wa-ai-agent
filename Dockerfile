@@ -16,6 +16,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 COPY main.go ./
 COPY internal ./internal
 COPY pkg ./pkg
+COPY skilldev ./skilldev
 
 # Pre-generate Swagger docs at build time so runtime does not need the Go toolchain
 RUN --mount=type=cache,target=/go/pkg/mod \
