@@ -144,18 +144,15 @@ docker compose ps
 > - `wa-agent`: `http://localhost:8001/healthz`
 > - `brain`: `http://localhost:8000/api/v1/checkhealth`
 
-### 7. Verify `npx skills` in Containers
-Both `wa-agent` and `brain` images now install Node.js, the `skills` CLI, and run this build-time setup:
-```bash
-npx skills add https://github.com/vercel-labs/skills --skill find-skills -g -a universal -y
-```
+### 7. Verify `npx skills` Inside Containers
+Both `wa-agent` and `brain` images automatically install Node.js 22, the `skills` CLI, and the global skills (`find-skills` and `caveman`) during `docker build` — **you do not need to install Node.js/npm or run `npx skills` on your host/VPS**.
 
-Use these commands to verify `npx` and the installed skill at runtime:
+To verify that everything is installed properly **inside the running containers**, run:
 ```bash
 docker compose exec wa-agent sh -lc "node -v && npm -v && npx --yes skills --version && npx --yes skills list -g --json"
 docker compose exec brain sh -lc "node -v && npm -v && npx --yes skills --version && npx --yes skills list -g --json"
 ```
-Expected: CLI version is printed and `find-skills` appears in the global skills list.
+Expected: Node.js v22.x, npm, and CLI versions are printed, and `find-skills` + `caveman` appear in the global skills list.
 
 To stop the entire stack cleanly:
 ```bash

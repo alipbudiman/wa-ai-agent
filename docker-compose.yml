@@ -2,6 +2,7 @@ services:
   mongo:
     image: mongodb/mongodb-atlas-local:latest
     container_name: wa-agent-atlas
+    hostname: mongo
     restart: unless-stopped
     ports:
       - "27017:27017"
