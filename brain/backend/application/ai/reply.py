@@ -4,18 +4,22 @@ import logging
 import pprint
 import re
 import time
+import uuid
 from typing import Any
 
 from langchain.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage
+from langchain_core.tools import StructuredTool
 from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.mongodb import MongoDBSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 from typing import Literal
+from ollama import Tool
 from typing_extensions import NotRequired
 
 
-from pydantic import BaseModel
+
+from pydantic import BaseModel, Field
 
 from backend.application.ai.ai import AI
 from backend.scoring.scoring import capture_agent_log, count_tool_calls, extract_retrieved_contexts
@@ -49,6 +53,11 @@ class State(MessagesState):
 class JudgeFeedback(BaseModel):
     safe: bool
     reason: str | None = None
+
+class AgentReplyToolInput(BaseModel):
+    message: str = Field(
+        description="Pesan atau pertanyaan user yang perlu dijawab oleh Reply Agent (FAQ, katalog, info layanan)."
+    )
 
 logger = logging.getLogger('uvicorn.error')
 
@@ -1054,6 +1063,42 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         react_graph = builder.compile(checkpointer=self.checkpointer)
         self.__save_process_diagram(react_graph)
         return react_graph
+    
+    def make_agent_reply_tool(self, sender: str):
+        async def _run(message: str):
+            thread_id = f"reply-tool:{sender or 'anonymous'}:{uuid.uuid4().hex[:8]}"
+            result = await self.react_graph.ainvoke(
+                {
+                    "messages": [HumanMessage(content=message)],
+                    "sender": sender,
+                    "rag_query": message,
+                    "rag_context": "",
+                    "catalog_message_sent": False,
+                    "custom_tool_query": message,
+                    "custom_tool_context": "",
+                },
+                config={"configurable": {"thread_id": thread_id}},
+            )
+            raw_reply = self.__extract_reply_ai_content(result.get("messages", []))
+            clean_reply = minimax_helper.strip_think(raw_reply)
+            if not clean_reply:
+                return "(No output produced)"
+            return self.__scope_filter_response(message, clean_reply)
+        
+        def _run_sync(*args, **kwargs):
+            return "[ERROR] Must be called async."
+        
+        return StructuredTool.from_function(
+            func=_run_sync,
+            coroutine=_run,
+            name="reply_agent",
+            description=(
+                "Delegasikan pertanyaan umum, FAQ, informasi produk/katalog, atau balasan pelanggan "
+                "ke Reply Agent yang memiliki guardrail dan akses katalog."
+            ),
+            args_schema=AgentReplyToolInput,
+        )
+        
     
     async def ReplyAgent(
             self, 

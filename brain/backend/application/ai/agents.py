@@ -28,6 +28,11 @@ from backend.application.ingestion.loader import DocumentLoader
 from backend.application.ai.models import MAIN_AGENT
 from backend.application.ai.tools.tools_builder import ToolsBuilder
 from backend.application.ai.helper import minimax_helper
+from backend.application.ai.helper.subtask_manager import (
+    BackgroundTaskManager,
+    wrap_with_execution_mode,
+)
+from backend.application.ai.reply import ReplyAgentUsecase
 from config.config import Config, BASE_DIR
 
 from langgraph.graph import StateGraph, START, END # pyright: ignore[reportMissingTypeStubs]
@@ -78,6 +83,21 @@ class ChatAgentUseCase:
             "simple_exec",
             "screen_command",
             "delete_file_dir",
+        }
+    )
+
+    # Heavy tools & sub-agents that the main agent may choose to run either
+    # linearly (sync) or as a background subtask via _apply_subtask_wrapper.
+    # Note: run_worker is excluded for now because AgentCodeUsecase already
+    # manages its own background worker & progress notification flow.
+    SUBTASK_CAPABLE_TOOLS = frozenset(
+        {
+            "reply_agent",
+            "research_agent_tool",
+            "generate_images",
+            "simple_exec",
+            "broadcast_message",
+            "compress",
         }
     )
 
@@ -155,11 +175,13 @@ class ChatAgentUseCase:
         self.time_tool = TimeTool()
         self.parse_tool = ParseTool()
         self.wa_integration_tool = WhatsAppIntegration()
+        self.bg_manager = BackgroundTaskManager(wa_integration_tool=self.wa_integration_tool)
         self.db_access_tool = DBAcess()
         self.scheduler_tools = SchedulerTools()
         self.terminalx_tool = TerminalX()
         self.filex_tool = FileX()
         self.tools_builder = ToolsBuilder()
+        self.agent_reply = ReplyAgentUsecase()
         self.agent_code = AgentCodeUsecase()
         self.agent_reaserch = ResearchAgentUsecase()
         self.doc_loader = DocumentLoader(collection_name=MAIN_AGENT)
@@ -1289,8 +1311,10 @@ class ChatAgentUseCase:
         
         dynamic_tools = [
             # dynamic tool that needs access to state (sender) must be generated here
+            self.agent_reply.make_agent_reply_tool(sender=sender), # reply agent
             self.agent_reaserch.make_agent_reaserch_tool(sender=sender), # reasearch agent
             self.agent_code.make_agent_code_tool(sender=sender), # code agent
+            self.bg_manager.make_status_tool(sender=sender), # subtask status tracker
             self.websearch_tool.websearch_tool(sender=sender),
             self.db_access_tool.get_current_pending_message(sender=sender),
             self.db_access_tool.get_historical_pending_messages(sender=sender),
@@ -1328,6 +1352,8 @@ class ChatAgentUseCase:
         tools = self.__static_tools + dynamic_tools
         if state and state.get("scheduled_turn"):
             tools = self._filter_scheduled_turn_tools(tools)
+        else:
+            tools = self._apply_subtask_wrapper(tools, sender=sender)
         return tools
 
     @classmethod
@@ -1343,6 +1369,31 @@ class ChatAgentUseCase:
             for tool in tools
             if cls.__tool_object_name(tool) not in excluded
         ]
+
+    def _apply_subtask_wrapper(self, tools: list, sender: str) -> list:
+        """Wrap eligible tools with execution_mode ('linear' vs 'subtask') without mutating originals."""
+        if not sender:
+            return tools
+
+        wrapped: list = []
+        for tool in tools:
+            tool_name = self.__tool_object_name(tool)
+            is_capable = (
+                tool_name in self.SUBTASK_CAPABLE_TOOLS
+                or bool(getattr(tool, "allow_subtask", False))
+            )
+            if not is_capable:
+                wrapped.append(tool)
+                continue
+
+            wrapped.append(
+                wrap_with_execution_mode(
+                    tool=tool,
+                    bg_manager=self.bg_manager,
+                    sender=sender,
+                )
+            )
+        return wrapped
     
     async def __tool_node(self, state: State):
         cache_key = self.__tool_cache_key(state)
@@ -1353,7 +1404,7 @@ class ChatAgentUseCase:
         
         return await self._tool_node_cache[cache_key].ainvoke(state)
 
-    def __assistant(self, state: State):
+    async def __assistant(self, state: State):
         """
         Run the tool-capable assistant node with bounded conversation context.
 
@@ -1362,9 +1413,9 @@ class ChatAgentUseCase:
         """
         sender = state.get("sender", "")
         cache_key = self.__tool_cache_key(state)
-        tools = self.__get_tools(state)
 
         if self.__uses_textual_tool_calls():
+            tools = self.__get_tools(state)
             payload = self.__textual_tool_payload(state, tools)
 
             if not self.__has_non_system_message(payload):
@@ -1372,7 +1423,7 @@ class ChatAgentUseCase:
                 return {"messages": [AIMessage(content="Sorry, conversation context is empty. Please resend your message.")]}
 
             try:
-                response = self.__llm(reasoning=self._reasoning).invoke(payload)
+                response = await self.__llm(reasoning=self._reasoning).ainvoke(payload)
                 response = self.__coerce_textual_tool_response_for_tools(response, tools)
             except Exception as err:
                 if err.__class__.__name__ != "ResponseError":
@@ -1384,13 +1435,14 @@ class ChatAgentUseCase:
                     self._reasoning,
                     err,
                 )
-                response = self.__llm(reasoning=self._reasoning).invoke(payload)
+                response = await self.__llm(reasoning=self._reasoning).ainvoke(payload)
                 response = self.__coerce_textual_tool_response_for_tools(response, tools)
 
             return {"messages": [response]}
     
-        # ambil dari cache, kalau belum ada baru bind
+        # ambil dari cache, kalau belum ada baru build & bind tools
         if cache_key not in self._llm_cache:
+            tools = self.__get_tools(state)
             self._llm_cache[cache_key] = self.__llm(reasoning=self._reasoning).bind_tools(tools)
         
         llm_with_tools = self._llm_cache[cache_key]
@@ -1401,7 +1453,7 @@ class ChatAgentUseCase:
             return {"messages": [AIMessage(content="Sorry, conversation context is empty. Please resend your message.")]}
 
         try:
-            response = llm_with_tools.invoke(payload)
+            response = await llm_with_tools.ainvoke(payload)
             response = self.__coerce_textual_tool_response(response)
         except Exception as err:
             if err.__class__.__name__ != "ResponseError":
@@ -1415,7 +1467,7 @@ class ChatAgentUseCase:
             )
 
             retry_llm = self.__llm(reasoning=self._reasoning).bind_tools(self.__get_tools(state))
-            response = retry_llm.invoke(payload)
+            response = await retry_llm.ainvoke(payload)
             response = self.__coerce_textual_tool_response(response)
 
         return {"messages": [response]}
@@ -1628,6 +1680,28 @@ class ChatAgentUseCase:
         
         return react_graph
 
+    @staticmethod
+    def __format_subtask_dispatch_feedback(tool_text: str) -> str:
+        raw = (tool_text or "").strip()
+        if not raw.startswith("{"):
+            return ""
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        if payload.get("status") != "dispatched" or payload.get("mode") != "subtask":
+            return ""
+        task_id = str(payload.get("task_id") or "").strip()
+        tool_name = str(payload.get("tool") or "task").strip()
+        return (
+            f"⏳ *Subtask dijalankan di background*\n"
+            f"• Tool: `{tool_name}`\n"
+            f"• Task ID: `{task_id}`\n"
+            f"Hasil akhir akan dikirim otomatis ke chat ini setelah selesai."
+        )
+
     def extract_ai_content(self, messages: list) -> str:
         """
         Extract the latest non-empty assistant text from graph message state.
@@ -1662,6 +1736,10 @@ class ChatAgentUseCase:
             tool_text = self.__content_to_text(getattr(tool_message, "content", ""))
             if not tool_text:
                 continue
+
+            subtask_dispatch_msg = self.__format_subtask_dispatch_feedback(tool_text)
+            if subtask_dispatch_msg:
+                return subtask_dispatch_msg
 
             if tool_name in {"send_file", "send_message", "broadcast_message"} and not send_tool_fallback:
                 send_tool_fallback = self.__format_send_tool_feedback(tool_name, tool_text)

@@ -206,6 +206,21 @@ When tools are available and needed, use tools. Never guess or hallucinate tool 
 
 ---
 
+## Reply Agent
+- Use `reply_agent` when the user asks general customer-service questions, FAQ, product/catalog inquiries, or wants a guardrail-filtered public reply draft.
+- Pass the full user intent in `message` without losing key details.
+
+---
+
+## Execution Mode: Linear vs Background Subtask
+- Eligible heavy tools and sub-agents (`reply_agent`, `research_agent_tool`, `generate_images`, `simple_exec`, `broadcast_message`, `compress`, or custom tools marked subtask-capable) accept an optional `execution_mode` parameter:
+    - `execution_mode="linear"` (default): wait for the tool result in the current turn. Use this when you need the output immediately to answer the user or continue the next step.
+    - `execution_mode="subtask"`: dispatch the tool asynchronously in the background without blocking the chat. Use this for long-running tasks (deep research, image generation, bulk broadcast, large compression, or slow commands) when the user does not need to wait synchronously or explicitly asks to run it in the background.
+- When a tool is dispatched with `execution_mode="subtask"`, NEVER claim the task is already finished in the same turn. Report only that it has been dispatched and include the returned `task_id`; the final result will be delivered automatically when done.
+- When the user asks about the progress or status of background tasks (e.g. "udah selesai belum?", "cek status task"), call `check_subtask_status`.
+
+---
+
 ## Port Forwarding / Tunneling
 - Use for exposing local servers or services to the internet.
 - Always provide the generated tunnel URL to the user for external access.
