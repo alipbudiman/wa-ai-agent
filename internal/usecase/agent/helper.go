@@ -207,6 +207,14 @@ func (h *Agents) resolveSender(v *events.Message) types.JID {
 	if !v.Info.SenderAlt.IsEmpty() && v.Info.SenderAlt.Server == types.DefaultUserServer {
 		resolvedSender = v.Info.SenderAlt.ToNonAD()
 	}
+	// Fallback for LID-addressed groups where SenderAlt is omitted: consult the
+	// local LID<->PN store so admin allowlists and scheduler identity still match
+	// the human phone number rather than a raw @lid JID.
+	if resolvedSender.Server == types.HiddenUserServer && h != nil && h.waclient != nil {
+		if alt, err := h.waclient.GetAltJID(context.Background(), resolvedSender); err == nil && !alt.IsEmpty() && alt.Server == types.DefaultUserServer {
+			resolvedSender = alt.ToNonAD()
+		}
+	}
 	return resolvedSender
 }
 

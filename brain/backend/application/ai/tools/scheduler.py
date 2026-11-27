@@ -326,12 +326,16 @@ class SchedulerTools:
         return " | ".join(parts)
 
     # -- tool factories ---------------------------------------------------------
-    def create_scheduled_task(self, sender: str) -> StructuredTool:
+    def create_scheduled_task(
+        self, sender: str, delivery_target: str | None = None
+    ) -> StructuredTool:
         """Build the admin-only tool that creates a scheduled AI task.
 
         Agent usage:
-        - Create a recurring/one-shot AI task for THIS admin; results are
-          delivered to the admin's own WhatsApp number.
+        - Create a recurring/one-shot AI task for THIS admin; authorization is
+          always checked against ``sender`` (the human admin identity), while
+          ``delivery_target`` optionally routes results back to the group chat
+          where the admin created the task (defaulting to ``sender`` in DMs).
         - Resolve every relative time ('today', 'tomorrow') via
           ``current_time_wib`` BEFORE calling.
 
@@ -339,6 +343,9 @@ class SchedulerTools:
         ``[ERROR]`` / ``[MISSING_DETAIL: field]`` / ``[AMBIGUOUS: field]``
         telling the agent what to ask the admin for.
         """
+        clean_delivery_target = (delivery_target or "").strip() or None
+        if clean_delivery_target == (sender or "").strip():
+            clean_delivery_target = None
 
         def _create(
             name: str,
@@ -392,6 +399,7 @@ class SchedulerTools:
                     agent_type=clean_agent_type,
                     instruction=clean_instruction,
                     created_by=sender,
+                    delivery_target=clean_delivery_target,
                     schedule=schedule,
                     next_run_at_utc=next_run,
                 )
@@ -401,16 +409,22 @@ class SchedulerTools:
                         "[ERROR] Could not save the scheduled task "
                         "(database write failed). Ask the admin to try again later."
                     )
+                recipient_label = clean_delivery_target or sender
                 logger.info(
-                    "scheduled task %s (%s) created by %s; next run %s",
+                    "scheduled task %s (%s) created by %s (delivery=%s); next run %s",
                     created.id,
                     created.name,
                     sender,
+                    recipient_label,
                     next_run,
                 )
+                if clean_delivery_target:
+                    delivery_note = f"results go to this group: {clean_delivery_target}"
+                else:
+                    delivery_note = f"results go to this admin: {sender}"
                 return (
                     f"[OK] Scheduled task created "
-                    f"(results go to this admin: {sender}).\n"
+                    f"({delivery_note}).\n"
                     f"{self._format_task(created)}"
                 )
             except Exception as exc:

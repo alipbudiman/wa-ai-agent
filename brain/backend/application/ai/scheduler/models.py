@@ -198,7 +198,11 @@ class ScheduledTask(_UTCDateTimeModel):
     )
     created_by: str = Field(
         min_length=1,
-        description="WhatsApp number of the creating admin (results are delivered to this number).",
+        description="WhatsApp number/JID of the creating admin (verified by is_admin at creation and fire time).",
+    )
+    delivery_target: str | None = Field(
+        default=None,
+        description="Optional WhatsApp delivery target (e.g. group JID when created from a group; defaults to created_by when omitted).",
     )
     created_at_utc: datetime = Field(default_factory=_utcnow, description="Creation instant (aware UTC).")
     updated_at_utc: datetime = Field(default_factory=_utcnow, description="Last update instant (aware UTC).")

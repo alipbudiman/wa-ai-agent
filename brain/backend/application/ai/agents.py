@@ -53,6 +53,10 @@ logger = logging.getLogger('uvicorn.error')
 class State(MessagesState):
     summary: str
     sender: str
+    # Human caller identity (phone-number JID), preserved even in group chats
+    # where `sender` is the group JID for reply/delivery routing. Used for
+    # admin authorization gates (e.g. scheduled tasks).
+    actor: NotRequired[str]
     rag_context: NotRequired[str]
     rag_query: NotRequired[str]
     custom_tool_context: NotRequired[str]
@@ -1302,12 +1306,17 @@ class ChatAgentUseCase:
 
     def __tool_cache_key(self, state: State | None) -> str:
         sender = state.get("sender", "") if state else ""
+        actor = (state.get("actor") or sender) if state else ""
         custom_signature = self.tools_builder.catalog_signature(agent_type=MAIN_AGENT)
         scheduled_flag = "1" if (state and state.get("scheduled_turn")) else "0"
-        return f"{sender}:{custom_signature}:sched={scheduled_flag}"
+        return f"{sender}:{actor}:{custom_signature}:sched={scheduled_flag}"
 
     def __get_tools(self, state: State | None = None) -> list:
         sender = state.get("sender", "") if state else ""
+        # In group chats, `sender` is the group JID (reply/delivery target) while
+        # `actor` is the actual human sender's JID/number for admin authorization.
+        actor = (state.get("actor") or sender) if state else ""
+        delivery_target = sender if (sender and actor and sender != actor) else None
         
         dynamic_tools = [
             # dynamic tool that needs access to state (sender) must be generated here
@@ -1323,12 +1332,13 @@ class ChatAgentUseCase:
             self.wa_integration_tool.get_all_contacts(sender=sender),
             self.terminalx_tool.simple_exec(sender=sender),
             self.filex_tool.generate_images(sender=sender),
-            # scheduled AI task tools (admin-only, sender-bound)
-            self.scheduler_tools.create_scheduled_task(sender=sender),
-            self.scheduler_tools.list_scheduled_tasks(sender=sender),
-            self.scheduler_tools.update_scheduled_task(sender=sender),
-            self.scheduler_tools.delete_scheduled_task(sender=sender),
-            self.scheduler_tools.list_scheduled_task_runs(sender=sender),
+            # scheduled AI task tools (admin-only, bound to human actor identity;
+            # create_scheduled_task delivers back to group when created in a group)
+            self.scheduler_tools.create_scheduled_task(sender=actor, delivery_target=delivery_target),
+            self.scheduler_tools.list_scheduled_tasks(sender=actor),
+            self.scheduler_tools.update_scheduled_task(sender=actor),
+            self.scheduler_tools.delete_scheduled_task(sender=actor),
+            self.scheduler_tools.list_scheduled_task_runs(sender=actor),
         ]
 
         custom_tool_catalog = self.tools_builder.get_tools_builder_list(agent_type=MAIN_AGENT)
@@ -1917,6 +1927,7 @@ class ChatAgentUseCase:
             result = await self.react_graph.ainvoke({
                 "messages": input_messages,
                 "sender": group_id if group_id else number,
+                "actor": number,
                 "rag_query": messages,
                 "rag_context": "",
                 "custom_tool_query": messages,
@@ -2062,6 +2073,7 @@ class ChatAgentUseCase:
             result = await self.react_graph.ainvoke({
                 "messages": input_messages,
                 "sender": number,
+                "actor": number,
                 "rag_query": messages,
                 "rag_context": "",
                 "custom_tool_query": messages,

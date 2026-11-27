@@ -523,7 +523,8 @@ class SchedulerEngine:
         # Success: deliver, finish the run, update the task, capture the log.
         finished = self._now_utc()
         latency_ms = max(0, int((finished - started).total_seconds() * 1000))
-        delivered = await self._deliver_text(task.created_by, text)
+        delivery_recipient = (task.delivery_target or "").strip() or task.created_by
+        delivered = await self._deliver_text(delivery_recipient, text)
         self._safe_store(
             "finish successful run",
             self._store.record_run_finish,
