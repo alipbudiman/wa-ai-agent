@@ -470,9 +470,18 @@ func (m *qrSessionManager) HandleLifecycleEvent(evt any) {
 }
 
 // teardownQRSessionOp cleanly stops any previous GetQRChannel goroutine BEFORE
-// opening a new websocket. Critically, whatsmeow's qrChannel.emitQRs calls
-// cli.Disconnect() asynchronously when its ctx is canceled, so we MUST wait for
-// the previous QR channel to close and settle before calling Connect() again.
+// opening a new websocket.
+//
+// Order matters critically because of whatsmeow/qrchan.go:
+//   - If client.Disconnect() is called FIRST, qrchan's emitQRs exits via
+//     expectedDisconnect WITHOUT marking qrc.closed=true or removing its event
+//     handler. That leaves a zombie handler registered on client that later
+//     fires on the NEW socket's *events.QR and immediately disconnects the NEW
+//     socket!
+//   - Calling oldCancel() FIRST wakes emitQRs on <-qrc.ctx.Done(), which sets
+//     qrc.closed=true, closes qrc.output (waking oldDone), removes qrc.handlerID,
+//     and disconnects the OLD socket cleanly BEFORE we ever open a new socket.
+//
 // Caller must hold m.opMu (and NOT m.mu).
 func (m *qrSessionManager) teardownQRSessionOp() {
 	m.mu.Lock()
@@ -487,27 +496,34 @@ func (m *qrSessionManager) teardownQRSessionOp() {
 	m.qrGen++
 	m.mu.Unlock()
 
-	// Disconnect first so whatsmeow sets expectedDisconnect and exits emitQRs
-	// via expectedDisconnect without scheduling a competing async Disconnect.
-	if m.client != nil && m.client.IsConnected() {
-		m.client.Disconnect()
-	}
-
+	// Step 1: Cancel old QR context FIRST while client is still connected so
+	// whatsmeow's qrChannel enters ctx.Done(), marks closed=true, removes its
+	// event handler, closes output, and disconnects the OLD socket.
 	if oldCancel != nil {
 		oldCancel()
 	}
 
+	// Step 2: Wait for consumeQR to observe the closed channel, and wait for
+	// qrChannel's Disconnect() call to finish turning IsConnected() false.
 	if oldDone != nil {
 		select {
 		case <-oldDone:
 		case <-time.After(m.teardownWait):
 		}
+
+		if m.client != nil && m.teardownWait > 0 {
+			deadline := time.Now().Add(m.teardownWait)
+			for m.client.IsConnected() && time.Now().Before(deadline) {
+				time.Sleep(15 * time.Millisecond)
+			}
+		}
+
 		if m.teardownSettle > 0 {
 			time.Sleep(m.teardownSettle)
 		}
 	}
 
-	// Ensure socket is definitely closed after old goroutine cleanup completes.
+	// Step 3: Fallback disconnect if emitQRs was not running yet (e.g. still awaiting first QR).
 	if m.client != nil && m.client.IsConnected() {
 		m.client.Disconnect()
 	}

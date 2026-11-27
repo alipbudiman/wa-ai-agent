@@ -31,6 +31,7 @@ var (
 type QRLoginState struct {
 	State        string `json:"state"`
 	Code         string `json:"code,omitempty"`
+	QRImageData  string `json:"qr_image_data,omitempty"`
 	PairingCode  string `json:"pairing_code,omitempty"`
 	PairingPhone string `json:"pairing_phone,omitempty"`
 	Message      string `json:"message,omitempty"`
@@ -78,6 +79,13 @@ func setQRLoginStateWithExpiry(state, code, message string, expiresAt time.Time)
 }
 
 func setQRLoginStateFull(state, code, pairingCode, pairingPhone, message string, expiresAt time.Time) {
+	qrImageData := ""
+	if code != "" {
+		if dataURI, err := encodeQRToSVGDataURI(code); err == nil {
+			qrImageData = dataURI
+		}
+	}
+
 	globalQRLoginState.mu.Lock()
 	defer globalQRLoginState.mu.Unlock()
 
@@ -89,6 +97,7 @@ func setQRLoginStateFull(state, code, pairingCode, pairingPhone, message string,
 	globalQRLoginState.state = QRLoginState{
 		State:        state,
 		Code:         code,
+		QRImageData:  qrImageData,
 		PairingCode:  pairingCode,
 		PairingPhone: pairingPhone,
 		Message:      message,

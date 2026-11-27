@@ -294,7 +294,7 @@
 
 		/* Keep square strictly within inscribed circle limit (<= 70.7%) so QR finder corners never clip */
 		.qr-core-canvas {
-			width: min(64%, 268px);
+			width: min(67%, 284px);
 			aspect-ratio: 1 / 1;
 			padding: 0.75rem;
 			border-radius: 0.7rem;
@@ -306,11 +306,11 @@
 			z-index: 2;
 		}
 
-		/* Solid white quiet zone required by WhatsApp mobile QR scanner */
+		/* Crisp white container; server-side SVG already embeds exact 4-module quiet zone */
 		.qr-core-canvas.has-qr {
 			background: #ffffff;
 			border: 2px solid #ffffff;
-			padding: 14px;
+			padding: 6px;
 			box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
 		}
 
@@ -816,23 +816,31 @@
 			qrCodeCanvas.appendChild(box);
 		}
 
-		function renderQRCode(qrCode) {
-			if (!qrCode) {
+		function renderQRCode(qrCode, qrImageData) {
+			if (!qrCode && !qrImageData) {
 				renderQRPlaceholder(lastQRState);
 				return;
 			}
 
 			clearQRCodeCanvas();
+			qrCodeCanvas.classList.add("has-qr");
+
+			// Prefer server-rendered crisp vector SVG (rsc.io/qr with 4-module quiet zone)
+			// to avoid qrcodejs@1.0.0 overflow/blur on 270+ byte WhatsApp QR payloads.
+			if (qrImageData) {
+				const img = document.createElement("img");
+				img.src = qrImageData;
+				img.alt = "WhatsApp Login QR Code";
+				img.decoding = "sync";
+				qrCodeCanvas.appendChild(img);
+				return;
+			}
 
 			if (typeof window.QRCode !== "function") {
 				renderQRPlaceholder("error");
 				return;
 			}
 
-			qrCodeCanvas.classList.add("has-qr");
-
-			// Use CorrectLevel.L (matches WhatsApp Web / qrterminal.L) so ~240-byte
-			// WhatsApp QR strings render with larger, crisp, easily scannable modules.
 			new window.QRCode(qrCodeCanvas, {
 				text: qrCode,
 				width: 240,
@@ -897,6 +905,7 @@
 		function applyQRPayload(qrPayload) {
 			const nextState = String(qrPayload.state || "idle");
 			const nextCode = String(qrPayload.code || "");
+			const nextQRImageData = String(qrPayload.qr_image_data || "");
 			const nextPairingCode = String(qrPayload.pairing_code || "");
 			const nextPairingPhone = String(qrPayload.pairing_phone || "");
 			const nextMessage = String(qrPayload.message || "");
@@ -904,7 +913,7 @@
 
 			setQRStatus(nextState, nextMessage);
 			syncAuthControls(nextState, canRefresh);
-			syncVisualWithQRState(nextState, Boolean(nextCode || nextPairingCode));
+			syncVisualWithQRState(nextState, Boolean(nextCode || nextQRImageData || nextPairingCode));
 
 			if (
 				nextState !== lastQRState ||
@@ -913,8 +922,8 @@
 			) {
 				if (nextState === "pairing_code" && nextPairingCode) {
 					renderPairingCode(nextPairingCode, nextPairingPhone);
-				} else if (nextCode) {
-					renderQRCode(nextCode);
+				} else if (nextCode || nextQRImageData) {
+					renderQRCode(nextCode, nextQRImageData);
 				} else {
 					renderQRPlaceholder(nextState);
 				}

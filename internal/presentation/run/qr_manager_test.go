@@ -433,3 +433,69 @@ func TestQRManager_LoggedOutTransitionsAndRecovers(t *testing.T) {
 		return client.channelCount() >= 1
 	}, "new QR session started after LoggedOut")
 }
+
+func TestEncodeQRToSVGDataURI_Handles274ByteWhatsAppQR(t *testing.T) {
+	waPayload := "https://wa.me/settings/linked_devices#2@Os/ejdgAnbC3RgZzd6kRzbN9dzZwpnLsnK48Yax2Zy1unyI0z/B04kVdc7zA3SDY1uZmYs+LgJOB/10FYftXNBd+8UiiNeXVUWo=,Nr1ubMtnizZOa7XGif90B1yT6NSjrfZUlArUuIhyVGs=,Cw2d+Ks31t06vv5MKnMw5JT7uh83oZphTtY7l9uefgA=,rLetZoN8o1owfj7eAwnNCjBZ/ipzmuXt9FxjaJrtgxs=,1"
+	dataURI, err := encodeQRToSVGDataURI(waPayload)
+	if err != nil {
+		t.Fatalf("encodeQRToSVGDataURI failed on 274-byte WA QR: %v", err)
+	}
+	if len(dataURI) < 200 || dataURI[:26] != "data:image/svg+xml;base64," {
+		t.Fatalf("unexpected SVG data URI prefix/length: len=%d", len(dataURI))
+	}
+}
+
+func TestQRManager_TeardownCancelsBeforeDisconnectPreventingZombieHandler(t *testing.T) {
+	// Track whether Disconnect was called before ctx cancel (the exact bug that leaves
+	// whatsmeow's qrChannel handler alive as a zombie).
+	var mu sync.Mutex
+	var eventsOrder []string
+
+	client := &fakeQRClient{simulateAsyncCtxCancel: true}
+	mgr := newTestQRManager(client)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		mgr.Stop()
+		cancel()
+	}()
+
+	if err := mgr.Start(ctx); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	client.channel(0) <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "QR-Z1"}
+	waitForCondition(t, time.Second, func() bool {
+		st := GetQRLoginState()
+		return st.Code == "QR-Z1" && st.QRImageData != ""
+	}, "QR-Z1 with SVG image data")
+
+	// Wrap qrCancel to observe ordering: oldCancel must fire while client is STILL connected!
+	mgr.mu.Lock()
+	origCancel := mgr.qrCancel
+	mgr.qrCancel = func() {
+		mu.Lock()
+		if client.IsConnected() {
+			eventsOrder = append(eventsOrder, "cancel_while_connected")
+		} else {
+			eventsOrder = append(eventsOrder, "cancel_after_disconnect")
+		}
+		mu.Unlock()
+		origCancel()
+	}
+	mgr.mu.Unlock()
+
+	time.Sleep(30 * time.Millisecond)
+	if _, err := mgr.Refresh(ctx, true); err != nil {
+		t.Fatalf("Refresh failed: %v", err)
+	}
+
+	mu.Lock()
+	got := append([]string(nil), eventsOrder...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "cancel_while_connected" {
+		t.Fatalf("expected oldCancel to run BEFORE Disconnect so whatsmeow closes qrc cleanly, got: %v", got)
+	}
+	if !client.IsConnected() {
+		t.Fatalf("new socket must stay connected after clean teardown")
+	}
+}
+
