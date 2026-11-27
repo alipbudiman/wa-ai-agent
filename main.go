@@ -80,6 +80,15 @@ func botRunner(cfg *config.Config) (*eventsrunner.Runner, error) {
 }
 
 func compileSwaggerDocs(ctx context.Context) error {
+	// Fast path: use pre-generated swagger.json (e.g. built during Docker builder stage)
+	// so runtime containers do not need the Go toolchain installed.
+	if docBytes, err := os.ReadFile(swaggerJSONPath); err == nil && len(docBytes) > 0 {
+		if swag.GetSwagger(swag.Name) == nil {
+			swag.Register(swag.Name, runtimeSwaggerDoc{doc: string(docBytes)})
+		}
+		return nil
+	}
+
 	cmd := exec.CommandContext(
 		ctx,
 		"go",

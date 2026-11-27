@@ -22,7 +22,7 @@ WaNexus is a state-of-the-art AI-powered WhatsApp bot system. It leverages a mod
 * **Dual-Core Architecture:** A robust Go-based WhatsApp client (using WhatsMeow) securely handles message streams and interfaces with a Python (FastAPI) Brain backend for cognitive tasks.
 * **Automated Task Pipelines:** Consistent and repeatable workflows capable of handling complex multi-step chains (e.g., lookup → enrich → summarize → send).
 * **Cron-Ready Scheduler:** Built-in support for reminders, periodic checks, and automated notifications.
-* **Container-Native Integration:** Built seamlessly on `ubuntu:22.04` docker images for maximum system flexibility, isolation, and robustness.
+* **Container-Native Multi-Stage Architecture:** Built with optimized multi-stage Docker images (`golang:1.26-bookworm` → `debian:bookworm-slim` for `wa-agent`, and `python:3.13-slim` builder → runtime for `brain`) with BuildKit cache mounts and built-in healthchecks for faster rebuilds and smaller image footprints.
 * **Observability & Tracing:** Out-of-the-box support for deep debugging, tracing, and performance optimization.
 * **Extensive API Support:** Multiple API handlers for WhatsApp operations including message sending, contact lookups, dynamic help menus, and targeted broadcasts.
 
@@ -123,14 +123,26 @@ docker compose exec ollama ollama list
 ```
 
 ### 6. Launch the Full Stack
-Start the remaining application stack:
+Start the remaining application stack (Docker BuildKit is enabled automatically via `# syntax=docker/dockerfile:1.7` for fast Go module and pip caching):
 ```bash
 docker compose up -d --build
 ```
-Ensure all services are running smoothly:
+Ensure all services are running and healthy (`mongo`, `redis`, `brain`, and `wa-agent` all include Docker healthchecks):
 ```bash
 docker compose ps
 ```
+
+> **Faster Targeted Rebuilds:** Because the Go (`wa-agent`) and Python (`brain`) Dockerfiles use multi-stage builds with isolated source copies, you only need to rebuild the service you changed:
+> ```bash
+> # After editing Go code
+> docker compose up -d --build wa-agent
+>
+> # After editing Python code in brain/
+> docker compose up -d --build brain
+> ```
+> Healthcheck endpoints:
+> - `wa-agent`: `http://localhost:8001/healthz`
+> - `brain`: `http://localhost:8000/api/v1/checkhealth`
 
 ### 7. Verify `npx skills` in Containers
 Both `wa-agent` and `brain` images now install Node.js, the `skills` CLI, and run this build-time setup:

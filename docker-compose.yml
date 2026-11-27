@@ -17,6 +17,11 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   redisinsight:
     image: redis/redisinsight:latest
@@ -47,7 +52,7 @@ services:
       context: .
       dockerfile: brain/Dockerfile
     container_name: wa-agent-brain
-    command: ["sh", "-c", "mkdir -p /app/playground/runSubagent && uvicorn app:app --host 0.0.0.0 --port 8000"]
+    command: ["sh", "-c", "mkdir -p /app/playground/runSubagent && exec uvicorn app:app --host 0.0.0.0 --port 8000"]
     restart: unless-stopped
     env_file:
       - .env
@@ -67,7 +72,7 @@ services:
       mongo:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
       ollama:
         condition: service_started
     ports:
@@ -98,7 +103,7 @@ services:
       - DOCUMENT_STORAGE_DIR=/app/uploads/documents
     depends_on:
       brain:
-        condition: service_started
+        condition: service_healthy
       mongo:
         condition: service_healthy
       ollama:
