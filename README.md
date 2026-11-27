@@ -26,6 +26,20 @@ WaNexus is a state-of-the-art AI-powered WhatsApp bot system. It leverages a mod
 * **Observability & Tracing:** Out-of-the-box support for deep debugging, tracing, and performance optimization.
 * **Extensive API Support:** Multiple API handlers for WhatsApp operations including message sending, contact lookups, dynamic help menus, and targeted broadcasts.
 
+## 📸 Application Preview
+
+Click any screenshot to view it at full size:
+
+<p>
+  <a href="doc/imgs/IMG_20261116_235241_461.jpg"><img src="doc/imgs/IMG_20261116_235241_461.jpg" alt="Application preview 1" width="180"></a>
+  <a href="doc/imgs/IMG_20261116_235245_141.jpg"><img src="doc/imgs/IMG_20261116_235245_141.jpg" alt="Application preview 2" width="180"></a>
+  <a href="doc/imgs/IMG_20261116_235248_065.jpg"><img src="doc/imgs/IMG_20261116_235248_065.jpg" alt="Application preview 3" width="180"></a>
+  <a href="doc/imgs/IMG_20261116_235251_176.jpg"><img src="doc/imgs/IMG_20261116_235251_176.jpg" alt="Application preview 4" width="180"></a>
+  <a href="doc/imgs/IMG_20261116_235255_303.jpg"><img src="doc/imgs/IMG_20261116_235255_303.jpg" alt="Application preview 5" width="180"></a>
+  <a href="doc/imgs/IMG_20261116_235259_978.jpg"><img src="doc/imgs/IMG_20261116_235259_978.jpg" alt="Application preview 6" width="180"></a>
+  <a href="doc/imgs/IMG_20261116_235302_830.jpg"><img src="doc/imgs/IMG_20261116_235302_830.jpg" alt="Application preview 7" width="180"></a>
+</p>
+
 ## 🔗 Quick Links
 
 Once the system is running, you can access the following services locally:
