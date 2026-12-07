@@ -278,9 +278,13 @@ func (h *Agents) GroupMemoryConfigCmd(args CommandArgs) {
 		return
 	}
 	arg := h.extractCommandArg(args, "/group-memory")
-	policy := cfg_struct.GetGroupPolicy(args.Evt.Info.Chat.ToNonAD().String())
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	policy := cfg_struct.GetGroupPolicy(groupJID)
 	if arg == "" {
 		h.sendCommandText(args, fmt.Sprintf("Group Event Memory is currently *%v*.\nUsage: `/group-memory <on|off>`", policy.GroupEventMemoryEnabled))
+		return
+	}
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
 		return
 	}
 	val, ok := parseOnOffFlag(arg)
@@ -331,9 +335,13 @@ func (h *Agents) AntiUnsendConfigCmd(args CommandArgs) {
 		return
 	}
 	arg := h.extractCommandArg(args, "/anti-unsend")
-	policy := cfg_struct.GetGroupPolicy(args.Evt.Info.Chat.ToNonAD().String())
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	policy := cfg_struct.GetGroupPolicy(groupJID)
 	if arg == "" {
 		h.sendCommandText(args, fmt.Sprintf("Anti-Unsend Memory is currently *%v*.\nUsage: `/anti-unsend <on|off>`", policy.AntiUnsendEnabled))
+		return
+	}
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
 		return
 	}
 	val, ok := parseOnOffFlag(arg)

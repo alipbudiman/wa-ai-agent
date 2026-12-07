@@ -75,6 +75,23 @@ type sendPollRequest struct {
 	SelectableCount int      `json:"selectable_count,omitempty"`
 }
 
+func ensureBotIsGroupAdminHTTP(c *gin.Context, waClient ports.WhatsAppClient, groupJID string) bool {
+	if waClient == nil {
+		ErrorHTTPResp(c, http.StatusServiceUnavailable, "WhatsApp client unavailable")
+		return false
+	}
+	detail, err := waClient.GetGroupInfo(context.Background(), groupJID)
+	if err != nil || detail == nil {
+		ErrorHTTPResp(c, http.StatusForbidden, fmt.Sprintf("unable to verify bot admin status in group %s: %v", groupJID, err))
+		return false
+	}
+	if !detail.BotIsAdmin {
+		ErrorHTTPResp(c, http.StatusForbidden, "AI Agent / bot bukan admin di grup ini; mekanisme CRUD management grup dinonaktifkan")
+		return false
+	}
+	return true
+}
+
 func registerGroupAndChatRoutes(group *gin.RouterGroup, waClient ports.WhatsAppClient) {
 	group.POST("/message/poll", func(c *gin.Context) {
 		var req sendPollRequest
@@ -129,6 +146,9 @@ func registerGroupAndChatRoutes(group *gin.RouterGroup, waClient ports.WhatsAppC
 			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		if !ensureBotIsGroupAdminHTTP(c, waClient, req.GroupJID) {
+			return
+		}
 		report, err := waClient.UpdateGroupParticipants(context.Background(), req.GroupJID, req.Targets, req.Action)
 		if err != nil {
 			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to update participants: %v", err))
@@ -141,6 +161,9 @@ func registerGroupAndChatRoutes(group *gin.RouterGroup, waClient ports.WhatsAppC
 		var req groupSettingsRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if !ensureBotIsGroupAdminHTTP(c, waClient, req.GroupJID) {
 			return
 		}
 		ctx := context.Background()
@@ -187,6 +210,9 @@ func registerGroupAndChatRoutes(group *gin.RouterGroup, waClient ports.WhatsAppC
 		var req groupInviteLinkRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if !ensureBotIsGroupAdminHTTP(c, waClient, req.GroupJID) {
 			return
 		}
 		link, err := waClient.GetGroupInviteLink(context.Background(), req.GroupJID, req.Reset)
@@ -253,6 +279,9 @@ func registerGroupAndChatRoutes(group *gin.RouterGroup, waClient ports.WhatsAppC
 			ErrorHTTPResp(c, http.StatusBadRequest, "invalid group jid")
 			return
 		}
+		if !ensureBotIsGroupAdminHTTP(c, waClient, rawJID) {
+			return
+		}
 		var req cfg_struct.GroupPolicyDB
 		if err := c.ShouldBindJSON(&req); err != nil {
 			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
@@ -271,6 +300,9 @@ func registerGroupAndChatRoutes(group *gin.RouterGroup, waClient ports.WhatsAppC
 		var req groupTimeoutRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if !ensureBotIsGroupAdminHTTP(c, waClient, req.GroupJID) {
 			return
 		}
 		dur, err := cfg_struct.ParseNaturalDuration(req.Duration)
@@ -304,6 +336,9 @@ func registerGroupAndChatRoutes(group *gin.RouterGroup, waClient ports.WhatsAppC
 		var req groupTimeoutRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if !ensureBotIsGroupAdminHTTP(c, waClient, req.GroupJID) {
 			return
 		}
 		policy := cfg_struct.GetGroupPolicy(req.GroupJID)

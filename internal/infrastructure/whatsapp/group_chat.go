@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -27,7 +28,12 @@ func extractInviteCode(linkOrCode string) string {
 	return strings.Trim(s, "/")
 }
 
+var ErrBotNotGroupAdmin = errors.New("bot/AI agent is not an admin in this group; group management CRUD is forbidden")
+
 func (s *BotClient) botAddressMatches(ctx context.Context, participant types.JID) bool {
+	if participant.IsEmpty() {
+		return false
+	}
 	selfJID, err := s.GetSelfJID(ctx)
 	if err != nil || selfJID.IsEmpty() {
 		return false
@@ -35,6 +41,11 @@ func (s *BotClient) botAddressMatches(ctx context.Context, participant types.JID
 	target := participant.ToNonAD().String()
 	if selfJID.ToNonAD().String() == target {
 		return true
+	}
+	if s.client != nil && s.client.Store != nil && !s.client.Store.LID.IsEmpty() {
+		if s.client.Store.LID.ToNonAD().String() == target {
+			return true
+		}
 	}
 	if alt, err := s.GetAltJID(ctx, selfJID.ToNonAD()); err == nil && !alt.IsEmpty() {
 		if alt.ToNonAD().String() == target {
@@ -47,7 +58,7 @@ func (s *BotClient) botAddressMatches(ctx context.Context, participant types.JID
 func (s *BotClient) summarizeGroup(ctx context.Context, g *types.GroupInfo) ports.GroupSummary {
 	botAdmin := false
 	for _, p := range g.Participants {
-		if (p.IsAdmin || p.IsSuperAdmin) && (s.botAddressMatches(ctx, p.JID) || (!p.PhoneNumber.IsEmpty() && s.botAddressMatches(ctx, p.PhoneNumber))) {
+		if (p.IsAdmin || p.IsSuperAdmin) && (s.botAddressMatches(ctx, p.JID) || s.botAddressMatches(ctx, p.PhoneNumber) || s.botAddressMatches(ctx, p.LID)) {
 			botAdmin = true
 			break
 		}
@@ -62,6 +73,20 @@ func (s *BotClient) summarizeGroup(ctx context.Context, g *types.GroupInfo) port
 		IsLocked:         g.GroupLocked.IsLocked,
 		BotIsAdmin:       botAdmin,
 	}
+}
+
+func (s *BotClient) ensureBotGroupAdmin(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+	g, err := s.client.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return nil, fmt.Errorf("verify bot group admin status: %w", err)
+	}
+	if g == nil {
+		return nil, fmt.Errorf("group not found")
+	}
+	if !s.summarizeGroup(ctx, g).BotIsAdmin {
+		return nil, ErrBotNotGroupAdmin
+	}
+	return g, nil
 }
 
 func (s *BotClient) GetJoinedGroups(ctx context.Context) ([]ports.GroupSummary, error) {
@@ -140,6 +165,9 @@ func (s *BotClient) UpdateGroupParticipants(ctx context.Context, groupJID string
 	if err != nil {
 		return nil, fmt.Errorf("invalid group jid: %w", err)
 	}
+	if _, err := s.ensureBotGroupAdmin(ctx, jid); err != nil {
+		return nil, err
+	}
 
 	act := whatsmeow.ParticipantChange(strings.ToLower(strings.TrimSpace(action)))
 	switch act {
@@ -192,6 +220,9 @@ func (s *BotClient) SetGroupName(ctx context.Context, groupJID, name string) err
 	if err != nil {
 		return err
 	}
+	if _, err := s.ensureBotGroupAdmin(ctx, jid); err != nil {
+		return err
+	}
 	return s.client.SetGroupName(ctx, jid, strings.TrimSpace(name))
 }
 
@@ -203,8 +234,12 @@ func (s *BotClient) SetGroupTopic(ctx context.Context, groupJID, topic string) e
 	if err != nil {
 		return err
 	}
+	info, err := s.ensureBotGroupAdmin(ctx, jid)
+	if err != nil {
+		return err
+	}
 	prevID := ""
-	if info, err := s.client.GetGroupInfo(ctx, jid); err == nil && info != nil {
+	if info != nil {
 		prevID = info.TopicID
 	}
 	return s.client.SetGroupTopic(ctx, jid, prevID, "", strings.TrimSpace(topic))
@@ -216,6 +251,9 @@ func (s *BotClient) SetGroupPhoto(ctx context.Context, groupJID, filePath string
 	}
 	jid, err := s.ParseJID(groupJID)
 	if err != nil {
+		return "", err
+	}
+	if _, err := s.ensureBotGroupAdmin(ctx, jid); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(filePath) == "" {
@@ -236,6 +274,9 @@ func (s *BotClient) SetGroupAnnounce(ctx context.Context, groupJID string, annou
 	if err != nil {
 		return err
 	}
+	if _, err := s.ensureBotGroupAdmin(ctx, jid); err != nil {
+		return err
+	}
 	return s.client.SetGroupAnnounce(ctx, jid, announce)
 }
 
@@ -247,6 +288,9 @@ func (s *BotClient) SetGroupLocked(ctx context.Context, groupJID string, locked 
 	if err != nil {
 		return err
 	}
+	if _, err := s.ensureBotGroupAdmin(ctx, jid); err != nil {
+		return err
+	}
 	return s.client.SetGroupLocked(ctx, jid, locked)
 }
 
@@ -256,6 +300,9 @@ func (s *BotClient) GetGroupInviteLink(ctx context.Context, groupJID string, res
 	}
 	jid, err := s.ParseJID(groupJID)
 	if err != nil {
+		return "", err
+	}
+	if _, err := s.ensureBotGroupAdmin(ctx, jid); err != nil {
 		return "", err
 	}
 	return s.client.GetGroupInviteLink(ctx, jid, reset)

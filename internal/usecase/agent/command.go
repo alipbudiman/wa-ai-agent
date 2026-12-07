@@ -2810,9 +2810,9 @@ func (h *Agents) AutoReplyAIUpdateConfig(args CommandArgs) {
 	if configText == "" {
 		auto_reply_stat := h.config.App.AIReply.Enable()
 		config_help := "Auto-Reply AI Config Command Usage:\n" +
-			"To enable auto-reply AI: `/auto-reply-ai-config enable`\n" +
-			"To disable auto-reply AI: `/auto-reply-ai-config disable`\n" +
-			"Example: `/auto-reply-ai-config enable`\n" +
+			fmt.Sprintf("To enable auto-reply AI: `%s enable`\n", cmd.Command) +
+			fmt.Sprintf("To disable auto-reply AI: `%s disable`\n", cmd.Command) +
+			fmt.Sprintf("Example: `%s enable`\n", cmd.Command) +
 			"\n*Current Auto-Reply AI Config:*\n" +
 			fmt.Sprintf("- Enabled: %t\n", auto_reply_stat)
 
@@ -2881,8 +2881,8 @@ func (h *Agents) AutoReplyAIUpdateConfig(args CommandArgs) {
 
 	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 		Conversation: proto.String("Invalid command. Usage:\n" +
-			"To enable auto-reply AI: `/auto-reply-ai-config enable`\n" +
-			"To disable auto-reply AI: `/auto-reply-ai-config disable`"),
+			fmt.Sprintf("To enable auto-reply AI: `%s enable`\n", cmd.Command) +
+			fmt.Sprintf("To disable auto-reply AI: `%s disable`", cmd.Command)),
 	}); err != nil {
 		log.Printf("failed to send reply message: %v", err)
 	}

@@ -152,6 +152,25 @@ class GroupChatTools:
             return "[ERROR] admin-only: failed to verify admin authorization."
         return None
 
+    def _require_bot_group_admin(self, group_jid: str) -> str | None:
+        """Verify the WhatsApp bot/AI agent account itself is an admin in the target group."""
+        clean_jid = (group_jid or "").strip()
+        if not clean_jid:
+            return "[ERROR] group_jid is required."
+        try:
+            r = requests.get(f"{self._base_url()}group/info/{quote(clean_jid, safe='')}", timeout=30)
+            r.raise_for_status()
+            payload = r.json()
+            detail = (payload.get("data") or {}).get("detail") or {}
+            if not detail.get("bot_is_admin", False):
+                return (
+                    f"[ERROR] bot_not_group_admin: AI Agent / bot is NOT an admin in group {clean_jid}. "
+                    "Group management CRUD is disabled unless the bot is promoted to group admin."
+                )
+            return None
+        except Exception as exc:
+            return f"[ERROR] bot_not_group_admin: failed to verify bot admin status in group {clean_jid}: {exc}"
+
     # --- Tool Builders ---
 
     def list_joined_groups(self):
@@ -192,6 +211,8 @@ class GroupChatTools:
         def _manage(group_jid: str, targets: list[str], action: str, confirmed: bool = False) -> dict:
             if err := self._require_admin(actor):
                 return {"success": False, "message": err}
+            if bot_err := self._require_bot_group_admin(group_jid):
+                return {"success": False, "status": "bot_not_group_admin", "message": bot_err}
             hitl_mode = self._effective_hitl(group_jid, "member_management")
             if hitl_mode == "manual" and not confirmed:
                 return {
@@ -232,6 +253,8 @@ class GroupChatTools:
         ) -> dict:
             if err := self._require_admin(actor):
                 return {"success": False, "message": err}
+            if bot_err := self._require_bot_group_admin(group_jid):
+                return {"success": False, "status": "bot_not_group_admin", "message": bot_err}
             hitl_mode = self._effective_hitl(group_jid, "group_settings")
             if hitl_mode == "manual" and not confirmed:
                 return {
@@ -269,6 +292,9 @@ class GroupChatTools:
 
     def group_invite_actions(self, actor: str):
         def _invite(action: str, group_jid: str | None = None, link: str | None = None, confirmed: bool = False) -> dict:
+            if action in {"get_link", "reset_link"}:
+                if bot_err := self._require_bot_group_admin(group_jid or ""):
+                    return {"success": False, "status": "bot_not_group_admin", "message": bot_err}
             if action in {"reset_link", "join_link"}:
                 if err := self._require_admin(actor):
                     return {"success": False, "message": err}
@@ -378,6 +404,8 @@ class GroupChatTools:
         ) -> dict:
             if err := self._require_admin(actor):
                 return {"success": False, "message": err}
+            if bot_err := self._require_bot_group_admin(group_jid):
+                return {"success": False, "status": "bot_not_group_admin", "message": bot_err}
             try:
                 if action == "set_policy":
                     current = self._get_group_policy(group_jid)

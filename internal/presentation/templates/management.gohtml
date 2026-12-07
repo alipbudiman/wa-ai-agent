@@ -173,7 +173,10 @@
 							<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
 								<div>
 									<div class="mono-label">Selected Group</div>
-									<h2 id="selGroupName" class="h5 mb-0">Select a group from the left list</h2>
+									<div class="d-flex align-items-center gap-2 flex-wrap">
+										<h2 id="selGroupName" class="h5 mb-0">Select a group from the left list</h2>
+										<span id="selGroupRoleBadge" class="badge bg-secondary d-none">-</span>
+									</div>
 									<div id="selGroupJID" class="small text-secondary font-monospace">-</div>
 								</div>
 								<div class="d-flex gap-2">
@@ -182,32 +185,36 @@
 								</div>
 							</div>
 
+							<div id="botNotAdminBanner" class="alert alert-danger py-2 px-3 small mb-3 d-none" role="alert">
+								<strong>Read-Only Mode:</strong> AI Agent / Bot <strong>bukan admin</strong> di grup ini. Seluruh mekanisme CRUD (pengaturan grup, policy/moderasi, kelola anggota, invite link, dan timeout) dinonaktifkan. Hanya lihat info &amp; <em>Leave Group</em> yang diizinkan.
+							</div>
+
 							<div id="inviteLinkOut" class="small font-monospace text-info mb-3 d-none"></div>
 
 							<div class="row g-3 mb-4">
 								<div class="col-md-6">
 									<label class="form-label small">Group Name</label>
 									<div class="input-group input-group-sm">
-										<input id="editGroupName" type="text" class="form-control" />
-										<button id="saveGroupNameBtn" type="button" class="btn btn-accent">Set</button>
+										<input id="editGroupName" type="text" class="form-control" disabled />
+										<button id="saveGroupNameBtn" type="button" class="btn btn-accent" disabled>Set</button>
 									</div>
 								</div>
 								<div class="col-md-6">
 									<label class="form-label small">Group Topic / Description</label>
 									<div class="input-group input-group-sm">
-										<input id="editGroupTopic" type="text" class="form-control" />
-										<button id="saveGroupTopicBtn" type="button" class="btn btn-accent">Set</button>
+										<input id="editGroupTopic" type="text" class="form-control" disabled />
+										<button id="saveGroupTopicBtn" type="button" class="btn btn-accent" disabled>Set</button>
 									</div>
 								</div>
 								<div class="col-md-6">
 									<div class="form-check form-switch">
-										<input class="form-check-input" type="checkbox" id="toggleAnnounce" />
+										<input class="form-check-input" type="checkbox" id="toggleAnnounce" disabled />
 										<label class="form-check-label small" for="toggleAnnounce">Announce Mode (Only admins send messages)</label>
 									</div>
 								</div>
 								<div class="col-md-6">
 									<div class="form-check form-switch">
-										<input class="form-check-input" type="checkbox" id="toggleLocked" />
+										<input class="form-check-input" type="checkbox" id="toggleLocked" disabled />
 										<label class="form-check-label small" for="toggleLocked">Locked Info (Only admins edit group info)</label>
 									</div>
 								</div>
@@ -218,31 +225,31 @@
 							<div class="row g-3 mb-3">
 								<div class="col-md-6">
 									<div class="form-check form-switch mb-2">
-										<input class="form-check-input" type="checkbox" id="polEventMemory" />
+										<input class="form-check-input" type="checkbox" id="polEventMemory" disabled />
 										<label class="form-check-label small" for="polEventMemory">Group Event Memory (Opt-in)</label>
 									</div>
 									<div class="form-check form-switch mb-2">
-										<input class="form-check-input" type="checkbox" id="polAntiUnsend" />
+										<input class="form-check-input" type="checkbox" id="polAntiUnsend" disabled />
 										<label class="form-check-label small" for="polAntiUnsend">Anti-Unsend Memory (Opt-in)</label>
 									</div>
 									<div class="form-check form-switch mb-2">
-										<input class="form-check-input" type="checkbox" id="polAntiLink" />
+										<input class="form-check-input" type="checkbox" id="polAntiLink" disabled />
 										<label class="form-check-label small" for="polAntiLink">Anti-Link Auto-Revoke (chat.whatsapp.com)</label>
 									</div>
 								</div>
 								<div class="col-md-6">
 									<div class="form-check form-switch mb-2">
-										<input class="form-check-input" type="checkbox" id="polWelcomeMsg" />
+										<input class="form-check-input" type="checkbox" id="polWelcomeMsg" disabled />
 										<label class="form-check-label small" for="polWelcomeMsg">Welcome Message</label>
 									</div>
 									<div class="form-check form-switch mb-2">
-										<input class="form-check-input" type="checkbox" id="polLeaveMsg" />
+										<input class="form-check-input" type="checkbox" id="polLeaveMsg" disabled />
 										<label class="form-check-label small" for="polLeaveMsg">Leave Message</label>
 									</div>
 									<div class="row g-2 mt-1">
 										<div class="col-6">
 											<label class="form-label small mb-1">Member HITL</label>
-											<select id="polMemberHITL" class="form-select form-select-sm">
+											<select id="polMemberHITL" class="form-select form-select-sm" disabled>
 												<option value="">Default Global</option>
 												<option value="manual">Manual (HITL)</option>
 												<option value="auto">Auto Execute</option>
@@ -250,7 +257,7 @@
 										</div>
 										<div class="col-6">
 											<label class="form-label small mb-1">Settings HITL</label>
-											<select id="polSettingsHITL" class="form-select form-select-sm">
+											<select id="polSettingsHITL" class="form-select form-select-sm" disabled>
 												<option value="">Default Global</option>
 												<option value="manual">Manual (HITL)</option>
 												<option value="auto">Auto Execute</option>
@@ -265,10 +272,10 @@
 							<div class="mono-label mb-2">Participant Actions &amp; Timeouts</div>
 							<div class="row g-2 mb-3">
 								<div class="col-md-5">
-									<input id="participantTargetInput" type="text" class="form-control form-control-sm" placeholder="Phone/JID (comma separated)" />
+									<input id="participantTargetInput" type="text" class="form-control form-control-sm" placeholder="Phone/JID (comma separated)" disabled />
 								</div>
 								<div class="col-md-4">
-									<select id="participantActionSelect" class="form-select form-select-sm">
+									<select id="participantActionSelect" class="form-select form-select-sm" disabled>
 										<option value="add">Add Member</option>
 										<option value="remove">Kick / Remove</option>
 										<option value="promote">Promote Admin</option>
@@ -282,10 +289,10 @@
 
 							<div class="row g-2 mb-3">
 								<div class="col-md-5">
-									<input id="timeoutUserInput" type="text" class="form-control form-control-sm" placeholder="User JID/number to timeout" />
+									<input id="timeoutUserInput" type="text" class="form-control form-control-sm" placeholder="User JID/number to timeout" disabled />
 								</div>
 								<div class="col-md-3">
-									<input id="timeoutDurationInput" type="text" class="form-control form-control-sm" placeholder="Duration (e.g. 10m, 1h)" value="10m" />
+									<input id="timeoutDurationInput" type="text" class="form-control form-control-sm" placeholder="Duration (e.g. 10m, 1h)" value="10m" disabled />
 								</div>
 								<div class="col-md-2">
 									<button id="addTimeoutBtn" type="button" class="btn btn-sm btn-danger-soft w-100" disabled>Timeout</button>
@@ -360,6 +367,55 @@
 		const toast = document.getElementById("statusToast");
 		let allGroups = [];
 		let selectedGroupJID = "";
+		let selectedGroupBotIsAdmin = false;
+
+		const GROUP_CRUD_CONTROL_IDS = [
+			"getInviteLinkBtn",
+			"editGroupName", "saveGroupNameBtn",
+			"editGroupTopic", "saveGroupTopicBtn",
+			"toggleAnnounce", "toggleLocked",
+			"polEventMemory", "polAntiUnsend", "polAntiLink",
+			"polWelcomeMsg", "polLeaveMsg",
+			"polMemberHITL", "polSettingsHITL", "savePolicyBtn",
+			"participantTargetInput", "participantActionSelect", "runParticipantBtn",
+			"timeoutUserInput", "timeoutDurationInput", "addTimeoutBtn", "clearTimeoutBtn",
+		];
+
+		function setGroupCRUDState(hasGroup, isBotAdmin) {
+			selectedGroupBotIsAdmin = Boolean(hasGroup && isBotAdmin);
+			const allowCRUD = selectedGroupBotIsAdmin;
+			GROUP_CRUD_CONTROL_IDS.forEach(id => {
+				const el = document.getElementById(id);
+				if (el) el.disabled = !allowCRUD;
+			});
+			document.getElementById("leaveGroupBtn").disabled = !hasGroup;
+			const badge = document.getElementById("selGroupRoleBadge");
+			const banner = document.getElementById("botNotAdminBanner");
+			if (!hasGroup) {
+				badge.classList.add("d-none");
+				banner.classList.add("d-none");
+				return;
+			}
+			badge.classList.remove("d-none");
+			if (allowCRUD) {
+				badge.className = "badge bg-success";
+				badge.textContent = "Bot is Group Admin (CRUD Enabled)";
+				banner.classList.add("d-none");
+			} else {
+				badge.className = "badge bg-danger";
+				badge.textContent = "Bot is NOT Admin (Read-Only)";
+				banner.classList.remove("d-none");
+			}
+		}
+
+		function requireBotAdminUI() {
+			if (!selectedGroupJID) return false;
+			if (!selectedGroupBotIsAdmin) {
+				showToast("AI Agent / Bot bukan admin di grup ini — CRUD dinonaktifkan.", true);
+				return false;
+			}
+			return true;
+		}
 
 		function showToast(msg, isError = false) {
 			toast.textContent = msg;
@@ -395,12 +451,15 @@
 				const el = document.createElement("div");
 				el.className = "group-item" + (g.jid === selectedGroupJID ? " active" : "");
 				el.innerHTML = `
-					<div class="d-flex justify-content-between align-items-center">
+					<div class="d-flex justify-content-between align-items-center gap-2">
 						<strong class="text-truncate">${g.name || "(Unnamed)"}</strong>
 						<span class="badge ${g.bot_is_admin ? "bg-success" : "bg-secondary"}">${g.participant_count}</span>
 					</div>
 					<div class="small text-secondary font-monospace text-truncate">${g.jid}</div>
-					${g.is_community ? '<span class="badge bg-info text-dark mt-1">Community</span>' : ''}
+					<div class="d-flex gap-1 mt-1">
+						<span class="badge ${g.bot_is_admin ? "bg-success-subtle text-success border border-success" : "bg-danger-subtle text-danger border border-danger"}">${g.bot_is_admin ? "Bot Admin" : "Non-Admin (Read-Only)"}</span>
+						${g.is_community ? '<span class="badge bg-info text-dark">Community</span>' : ''}
+					</div>
 				`;
 				el.addEventListener("click", () => selectGroup(g.jid));
 				wrap.appendChild(el);
@@ -438,9 +497,8 @@
 				document.getElementById("polMemberHITL").value = p.member_management_hitl || "";
 				document.getElementById("polSettingsHITL").value = p.group_settings_hitl || "";
 
-				["getInviteLinkBtn", "leaveGroupBtn", "savePolicyBtn", "runParticipantBtn", "addTimeoutBtn", "clearTimeoutBtn"].forEach(id => {
-					document.getElementById(id).disabled = false;
-				});
+				document.getElementById("inviteLinkOut").classList.add("d-none");
+				setGroupCRUDState(true, Boolean(d.bot_is_admin));
 
 				const members = d.participants || [];
 				const rows = members.map(m => `
@@ -509,12 +567,16 @@
 				await apiCall("/group/leave", { method: "POST", body: JSON.stringify({ group_jid: selectedGroupJID }) });
 				showToast("Left group " + selectedGroupJID);
 				selectedGroupJID = "";
+				setGroupCRUDState(false, false);
+				document.getElementById("selGroupName").textContent = "Select a group from the left list";
+				document.getElementById("selGroupJID").textContent = "-";
+				document.getElementById("membersTableWrap").innerHTML = '<div class="text-secondary">Select a group to view members.</div>';
 				loadGroups();
 			} catch (e) { showToast(e.message, true); }
 		});
 
 		document.getElementById("getInviteLinkBtn").addEventListener("click", async () => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) return;
 			try {
 				const data = await apiCall("/group/invite-link", { method: "POST", body: JSON.stringify({ group_jid: selectedGroupJID, reset: false }) });
 				const out = document.getElementById("inviteLinkOut");
@@ -524,7 +586,7 @@
 		});
 
 		document.getElementById("saveGroupNameBtn").addEventListener("click", async () => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) return;
 			try {
 				await apiCall("/group/settings", { method: "PATCH", body: JSON.stringify({ group_jid: selectedGroupJID, name: document.getElementById("editGroupName").value }) });
 				showToast("Group name updated");
@@ -533,7 +595,7 @@
 		});
 
 		document.getElementById("saveGroupTopicBtn").addEventListener("click", async () => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) return;
 			try {
 				await apiCall("/group/settings", { method: "PATCH", body: JSON.stringify({ group_jid: selectedGroupJID, topic: document.getElementById("editGroupTopic").value }) });
 				showToast("Group topic updated");
@@ -541,23 +603,23 @@
 		});
 
 		document.getElementById("toggleAnnounce").addEventListener("change", async (e) => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) { e.target.checked = !e.target.checked; return; }
 			try {
 				await apiCall("/group/settings", { method: "PATCH", body: JSON.stringify({ group_jid: selectedGroupJID, announce: e.target.checked }) });
 				showToast("Announce mode updated");
-			} catch (err) { showToast(err.message, true); }
+			} catch (err) { e.target.checked = !e.target.checked; showToast(err.message, true); }
 		});
 
 		document.getElementById("toggleLocked").addEventListener("change", async (e) => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) { e.target.checked = !e.target.checked; return; }
 			try {
 				await apiCall("/group/settings", { method: "PATCH", body: JSON.stringify({ group_jid: selectedGroupJID, locked: e.target.checked }) });
 				showToast("Lock mode updated");
-			} catch (err) { showToast(err.message, true); }
+			} catch (err) { e.target.checked = !e.target.checked; showToast(err.message, true); }
 		});
 
 		document.getElementById("savePolicyBtn").addEventListener("click", async () => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) return;
 			try {
 				await apiCall("/group/policy/" + encodeURIComponent(selectedGroupJID), {
 					method: "PUT",
@@ -576,7 +638,7 @@
 		});
 
 		document.getElementById("runParticipantBtn").addEventListener("click", async () => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) return;
 			const targets = document.getElementById("participantTargetInput").value.split(",").map(s => s.trim()).filter(Boolean);
 			const action = document.getElementById("participantActionSelect").value;
 			if (!targets.length) return;
@@ -588,7 +650,7 @@
 		});
 
 		document.getElementById("addTimeoutBtn").addEventListener("click", async () => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) return;
 			const user_jid = document.getElementById("timeoutUserInput").value.trim();
 			const duration = document.getElementById("timeoutDurationInput").value.trim() || "10m";
 			if (!user_jid) return;
@@ -599,7 +661,7 @@
 		});
 
 		document.getElementById("clearTimeoutBtn").addEventListener("click", async () => {
-			if (!selectedGroupJID) return;
+			if (!requireBotAdminUI()) return;
 			try {
 				await apiCall("/group/timeout", { method: "DELETE", body: JSON.stringify({ group_jid: selectedGroupJID, user_jid: "all" }) });
 				showToast("All timeouts cleared");

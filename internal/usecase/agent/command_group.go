@@ -13,6 +13,25 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
+// ensureBotIsGroupAdmin checks whether the WhatsApp bot account itself is an admin
+// in the target group. If not, it informs the caller and blocks group management CRUD.
+func (h *Agents) ensureBotIsGroupAdmin(args CommandArgs, groupJID string) bool {
+	if h == nil || h.waclient == nil {
+		h.sendCommandText(args, "❌ WhatsApp client tidak tersedia.")
+		return false
+	}
+	detail, err := h.waclient.GetGroupInfo(context.Background(), groupJID)
+	if err != nil || detail == nil {
+		h.sendCommandText(args, fmt.Sprintf("❌ Gagal memverifikasi status admin bot di grup: %v", err))
+		return false
+	}
+	if !detail.BotIsAdmin {
+		h.sendCommandText(args, "⛔ AI Agent / bot *bukan admin* di grup ini, sehingga mekanisme CRUD management grup tidak dapat dijalankan.")
+		return false
+	}
+	return true
+}
+
 // enforceGroupModeration enforces per-group anti-link and active user timeouts.
 // Returns true if the incoming message was revoked/blocked by moderation.
 func (h *Agents) enforceGroupModeration(v *events.Message, text string) bool {
@@ -23,32 +42,33 @@ func (h *Agents) enforceGroupModeration(v *events.Message, text string) bool {
 	policy := cfg_struct.GetGroupPolicy(groupJID)
 	senderJID := h.resolveSender(v).ToNonAD().String()
 
+	isTimedOut, _ := cfg_struct.IsUserTimedOutInGroup(groupJID, senderJID)
+	isLinkViolation := policy.AntiLinkEnabled && strings.Contains(strings.ToLower(text), "chat.whatsapp.com/")
+	if !isTimedOut && !isLinkViolation {
+		return false
+	}
+
+	// Verify bot is still a group admin before attempting to revoke another member's message.
+	detail, err := h.waclient.GetGroupInfo(context.Background(), groupJID)
+	if err != nil || detail == nil || !detail.BotIsAdmin {
+		return false
+	}
+
 	// Active timeout check: revoke message immediately
-	if timedOut, _ := cfg_struct.IsUserTimedOutInGroup(groupJID, senderJID); timedOut {
+	if isTimedOut {
 		_, _ = h.waclient.RevokeMessage(context.Background(), groupJID, v.Info.Sender.ToNonAD().String(), string(v.Info.ID))
 		return true
 	}
 
-	// Anti-link check (chat.whatsapp.com)
-	if policy.AntiLinkEnabled && strings.Contains(strings.ToLower(text), "chat.whatsapp.com/") {
-		// Skip if sender is a group admin
-		isAdmin := false
-		if detail, err := h.waclient.GetGroupInfo(context.Background(), groupJID); err == nil && detail != nil {
-			senderKey := strings.Split(senderJID, "@")[0]
-			for _, p := range detail.Participants {
-				if (p.IsAdmin || p.IsSuperAdmin) && (strings.EqualFold(p.JID, senderJID) || p.PhoneNumber == senderKey) {
-					isAdmin = true
-					break
-				}
-			}
-		}
-		if !isAdmin {
-			_, _ = h.waclient.RevokeMessage(context.Background(), groupJID, v.Info.Sender.ToNonAD().String(), string(v.Info.ID))
-			return true
+	// Anti-link check (chat.whatsapp.com): skip if sender is a group admin
+	senderKey := strings.Split(senderJID, "@")[0]
+	for _, p := range detail.Participants {
+		if (p.IsAdmin || p.IsSuperAdmin) && (strings.EqualFold(p.JID, senderJID) || p.PhoneNumber == senderKey) {
+			return false
 		}
 	}
-
-	return false
+	_, _ = h.waclient.RevokeMessage(context.Background(), groupJID, v.Info.Sender.ToNonAD().String(), string(v.Info.ID))
+	return true
 }
 
 func (h *Agents) ListGroupsCmd(args CommandArgs) {
@@ -135,6 +155,10 @@ func (h *Agents) groupParticipantCommand(args CommandArgs, prefix, action string
 		h.sendCommandText(args, "This command can only be used in a group chat.")
 		return
 	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
+		return
+	}
 	targets := h.getMention(args.Evt)
 	if len(targets) == 0 {
 		raw := h.extractCommandArg(args, prefix)
@@ -168,12 +192,16 @@ func (h *Agents) GroupNameCmd(args CommandArgs) {
 		h.sendCommandText(args, "Group chat only.")
 		return
 	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
+		return
+	}
 	name := h.extractCommandArg(args, "/group-name")
 	if name == "" {
 		h.sendCommandText(args, "Usage: `/group-name <new name>`")
 		return
 	}
-	if err := h.waclient.SetGroupName(context.Background(), args.Evt.Info.Chat.ToNonAD().String(), name); err != nil {
+	if err := h.waclient.SetGroupName(context.Background(), groupJID, name); err != nil {
 		h.sendCommandText(args, fmt.Sprintf("❌ Failed: %v", err))
 		return
 	}
@@ -185,12 +213,16 @@ func (h *Agents) GroupTopicCmd(args CommandArgs) {
 		h.sendCommandText(args, "Group chat only.")
 		return
 	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
+		return
+	}
 	topic := h.extractCommandArg(args, "/group-topic")
 	if topic == "" {
 		h.sendCommandText(args, "Usage: `/group-topic <new description>`")
 		return
 	}
-	if err := h.waclient.SetGroupTopic(context.Background(), args.Evt.Info.Chat.ToNonAD().String(), topic); err != nil {
+	if err := h.waclient.SetGroupTopic(context.Background(), groupJID, topic); err != nil {
 		h.sendCommandText(args, fmt.Sprintf("❌ Failed: %v", err))
 		return
 	}
@@ -202,12 +234,16 @@ func (h *Agents) GroupAnnounceCmd(args CommandArgs) {
 		h.sendCommandText(args, "Group chat only.")
 		return
 	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
+		return
+	}
 	val, ok := parseOnOffFlag(h.extractCommandArg(args, "/group-announce"))
 	if !ok {
 		h.sendCommandText(args, "Usage: `/group-announce <on|off>`")
 		return
 	}
-	if err := h.waclient.SetGroupAnnounce(context.Background(), args.Evt.Info.Chat.ToNonAD().String(), val); err != nil {
+	if err := h.waclient.SetGroupAnnounce(context.Background(), groupJID, val); err != nil {
 		h.sendCommandText(args, fmt.Sprintf("❌ Failed: %v", err))
 		return
 	}
@@ -219,12 +255,16 @@ func (h *Agents) GroupLockCmd(args CommandArgs) {
 		h.sendCommandText(args, "Group chat only.")
 		return
 	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
+		return
+	}
 	val, ok := parseOnOffFlag(h.extractCommandArg(args, "/group-lock"))
 	if !ok {
 		h.sendCommandText(args, "Usage: `/group-lock <on|off>`")
 		return
 	}
-	if err := h.waclient.SetGroupLocked(context.Background(), args.Evt.Info.Chat.ToNonAD().String(), val); err != nil {
+	if err := h.waclient.SetGroupLocked(context.Background(), groupJID, val); err != nil {
 		h.sendCommandText(args, fmt.Sprintf("❌ Failed: %v", err))
 		return
 	}
@@ -236,8 +276,12 @@ func (h *Agents) GroupLinkCmd(args CommandArgs) {
 		h.sendCommandText(args, "Group chat only.")
 		return
 	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
+		return
+	}
 	reset := strings.EqualFold(h.extractCommandArg(args, "/group-link"), "reset")
-	link, err := h.waclient.GetGroupInviteLink(context.Background(), args.Evt.Info.Chat.ToNonAD().String(), reset)
+	link, err := h.waclient.GetGroupInviteLink(context.Background(), groupJID, reset)
 	if err != nil {
 		h.sendCommandText(args, fmt.Sprintf("❌ Failed to get invite link: %v", err))
 		return
@@ -264,12 +308,16 @@ func (h *Agents) AntiLinkCmd(args CommandArgs) {
 		h.sendCommandText(args, "Group chat only.")
 		return
 	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
+		return
+	}
 	val, ok := parseOnOffFlag(h.extractCommandArg(args, "/antilink"))
 	if !ok {
 		h.sendCommandText(args, "Usage: `/antilink <on|off>`")
 		return
 	}
-	policy := cfg_struct.GetGroupPolicy(args.Evt.Info.Chat.ToNonAD().String())
+	policy := cfg_struct.GetGroupPolicy(groupJID)
 	policy.AntiLinkEnabled = val
 	if _, err := cfg_struct.UpsertGroupPolicy(policy); err != nil {
 		h.sendCommandText(args, fmt.Sprintf("❌ Failed: %v", err))
@@ -281,6 +329,10 @@ func (h *Agents) AntiLinkCmd(args CommandArgs) {
 func (h *Agents) TimeoutMemberCmd(args CommandArgs) {
 	if args.Evt.Info.Chat.Server != types.GroupServer {
 		h.sendCommandText(args, "Group chat only.")
+		return
+	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
 		return
 	}
 	raw := h.extractCommandArg(args, "/timeout")
@@ -323,6 +375,10 @@ func (h *Agents) TimeoutMemberCmd(args CommandArgs) {
 func (h *Agents) UntimeoutMemberCmd(args CommandArgs) {
 	if args.Evt.Info.Chat.Server != types.GroupServer {
 		h.sendCommandText(args, "Group chat only.")
+		return
+	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
 		return
 	}
 	mentions := h.getMention(args.Evt)
@@ -436,12 +492,16 @@ func (h *Agents) GroupHITLCmd(args CommandArgs) {
 		h.sendCommandText(args, "Group chat only.")
 		return
 	}
+	groupJID := args.Evt.Info.Chat.ToNonAD().String()
+	if !h.ensureBotIsGroupAdmin(args, groupJID) {
+		return
+	}
 	fields := strings.Fields(strings.ToLower(h.extractCommandArg(args, "/group-hitl")))
 	if len(fields) != 2 || (fields[0] != "member" && fields[0] != "settings") || (fields[1] != "auto" && fields[1] != "manual") {
 		h.sendCommandText(args, "Usage: `/group-hitl <member|settings> <auto|manual>`")
 		return
 	}
-	policy := cfg_struct.GetGroupPolicy(args.Evt.Info.Chat.ToNonAD().String())
+	policy := cfg_struct.GetGroupPolicy(groupJID)
 	if fields[0] == "member" {
 		policy.MemberManagementHITL = fields[1]
 	} else {
