@@ -4,6 +4,11 @@ from pydantic import BaseModel
 from backend.infrastructure.database.database import MongoDB
 
 
+DEFAULT_OLLAMA_EMBED_MODEL = (os.getenv("OLLAMA_EMBED_MODEL") or "embeddinggemma-2:latest").strip()
+DEFAULT_OPENAI_EMBED_MODEL = (os.getenv("OPENAI_EMBED_MODEL") or "text-embedding-3-small").strip()
+DEFAULT_NVIDIA_EMBED_MODEL = (os.getenv("NVIDIA_EMBED_MODEL") or "nvidia/nemotron-3.5-embed-1b").strip()
+
+
 class OpenRouterConfig(BaseModel):
     config_name: str = "openrouter"  # MongoDB document identifier
     api_key: str
@@ -13,11 +18,14 @@ class OllamaConfig(BaseModel):
     config_name: str = "ollama"  # MongoDB document identifier
     base_url: str
     model: str
+    embed_model: str = DEFAULT_OLLAMA_EMBED_MODEL
 
 class NvidiaConfig(BaseModel):
     config_name: str = "nvidia"  # MongoDB document identifier
     api_key: str
     model: str
+    embed_api_key: str = ""
+    embed_model: str = DEFAULT_NVIDIA_EMBED_MODEL
 
 class AnthropicConfig(BaseModel):
     config_name: str = "anthropic"  # MongoDB document identifier
@@ -45,6 +53,8 @@ class OpenAIConfig(BaseModel):
     img_model: str
     img_quality: str = "medium"
     model: str
+    embed_api_key: str = ""
+    embed_model: str = DEFAULT_OPENAI_EMBED_MODEL
 
 class AgentProvidersAndModel(BaseModel):
     agent_provider: str
@@ -56,6 +66,7 @@ class AgentConfigModels(BaseModel):
     agent_code_model: AgentProvidersAndModel = AgentProvidersAndModel(agent_provider="default", agent_model="default")
     research_model: AgentProvidersAndModel = AgentProvidersAndModel(agent_provider="default", agent_model="default")
     reply_model: AgentProvidersAndModel = AgentProvidersAndModel(agent_provider="default", agent_model="default")
+    embed_model: AgentProvidersAndModel = AgentProvidersAndModel(agent_provider="ollama", agent_model="default")
 
 class AIModelConfigManager:
     def __init__(self):
@@ -83,13 +94,23 @@ class AIModelConfigManager:
             config = NvidiaConfig(
                 config_name="nvidia",
                 api_key='',
-                model='nvidia/llama3-70b'
+                model='nvidia/llama3-70b',
+                embed_api_key='',
+                embed_model=DEFAULT_NVIDIA_EMBED_MODEL,
             ).model_dump()
             self.collection.insert_one(config)
+        elif "embed_model" not in config:
+            self.collection.update_one(
+                {"config_name": "nvidia"},
+                {"$set": {"embed_model": DEFAULT_NVIDIA_EMBED_MODEL, "embed_api_key": config.get("embed_api_key", "")}},
+            )
+            config["embed_model"] = DEFAULT_NVIDIA_EMBED_MODEL
         return NvidiaConfig(
             config_name=config.get("config_name", "nvidia"),
             api_key=config.get("api_key", ""),
-            model=config.get("model", "nvidia/llama3-70b")
+            model=config.get("model", "nvidia/llama3-70b"),
+            embed_api_key=str(config.get("embed_api_key") or "").strip(),
+            embed_model=str(config.get("embed_model") or DEFAULT_NVIDIA_EMBED_MODEL).strip(),
         )
 
     def get_ollama_config(self) -> OllamaConfig:
@@ -98,9 +119,16 @@ class AIModelConfigManager:
             config = OllamaConfig(
                 config_name="ollama",
                 base_url='http://localhost:11434',
-                model='gemma4:31b-cloud'
+                model='gemma4:31b-cloud',
+                embed_model=DEFAULT_OLLAMA_EMBED_MODEL,
             ).model_dump()
             self.collection.insert_one(config)
+        elif "embed_model" not in config:
+            self.collection.update_one(
+                {"config_name": "ollama"},
+                {"$set": {"embed_model": DEFAULT_OLLAMA_EMBED_MODEL}},
+            )
+            config["embed_model"] = DEFAULT_OLLAMA_EMBED_MODEL
         # OLLAMA_BASE_URL env var (set by docker-compose) takes priority over the
         # persisted DB value, so the deployment owns the service address, not the DB.
         # Falls back to the stored/default value for local dev (Ollama on localhost).
@@ -109,7 +137,8 @@ class AIModelConfigManager:
         return OllamaConfig(
             config_name=config.get("config_name", "ollama"),
             base_url=env_base_url or config.get("base_url", "http://localhost:11434"),
-            model=config.get("model", "gemma4:31b-cloud")
+            model=config.get("model", "gemma4:31b-cloud"),
+            embed_model=str(config.get("embed_model") or DEFAULT_OLLAMA_EMBED_MODEL).strip(),
         )
     
     def get_anthropic_config(self) -> AnthropicConfig:
@@ -176,32 +205,80 @@ class AIModelConfigManager:
                 api_key='',
                 model='gpt-5',
                 img_model='gpt-image-2-2026-04-21',
-                img_quality='medium'
+                img_quality='medium',
+                embed_api_key='',
+                embed_model=DEFAULT_OPENAI_EMBED_MODEL,
             ).model_dump()
             self.collection.insert_one(config)
+        elif "embed_model" not in config:
+            self.collection.update_one(
+                {"config_name": "openai"},
+                {"$set": {"embed_model": DEFAULT_OPENAI_EMBED_MODEL, "embed_api_key": config.get("embed_api_key", "")}},
+            )
+            config["embed_model"] = DEFAULT_OPENAI_EMBED_MODEL
         return OpenAIConfig(
             config_name=config.get("config_name", "openai"),
             api_key=config.get("api_key", ""),
             model=config.get("model", "gpt-5"),
             img_model=config.get("img_model", "gpt-image-2-2026-04-21"),
-            img_quality=config.get("img_quality", "medium")
+            img_quality=config.get("img_quality", "medium"),
+            embed_api_key=str(config.get("embed_api_key") or "").strip(),
+            embed_model=str(config.get("embed_model") or DEFAULT_OPENAI_EMBED_MODEL).strip(),
         )
 
     def get_agent_model_config(self) -> AgentConfigModels:
         config = self.collection.find_one({"config_name": "agent_config"})
+        default_embed = {"agent_provider": "ollama", "agent_model": "default"}
         if config is None:
             config = AgentConfigModels(
                 config_name="agent_config",
                 agent_model=AgentProvidersAndModel(agent_provider="default", agent_model="default"),
                 reply_model=AgentProvidersAndModel(agent_provider="default", agent_model="default"),
                 agent_code_model=AgentProvidersAndModel(agent_provider="default", agent_model="default"),
-                research_model=AgentProvidersAndModel(agent_provider="default", agent_model="default")
+                research_model=AgentProvidersAndModel(agent_provider="default", agent_model="default"),
+                embed_model=AgentProvidersAndModel(**default_embed),
             ).model_dump()
             self.collection.insert_one(config)
+        elif "embed_model" not in config:
+            self.collection.update_one(
+                {"config_name": "agent_config"},
+                {"$set": {"embed_model": default_embed}},
+            )
+            config["embed_model"] = default_embed
+        raw_embed = config.get("embed_model") or default_embed
+        if not isinstance(raw_embed, dict) or not raw_embed.get("agent_provider"):
+            raw_embed = default_embed
         return AgentConfigModels(
             config_name=config.get("config_name", "agent_config"),
             agent_model=AgentProvidersAndModel(**config.get("agent_model", {"agent_provider": "default", "agent_model": "default"})),
             reply_model=AgentProvidersAndModel(**config.get("reply_model", {"agent_provider": "default", "agent_model": "default"})),
             agent_code_model=AgentProvidersAndModel(**config.get("agent_code_model", {"agent_provider": "default", "agent_model": "default"})),
-            research_model=AgentProvidersAndModel(**config.get("research_model", {"agent_provider": "default", "agent_model": "default"}))
+            research_model=AgentProvidersAndModel(**config.get("research_model", {"agent_provider": "default", "agent_model": "default"})),
+            embed_model=AgentProvidersAndModel(**raw_embed),
         )
+
+    def update_ollama_embed_config(self, embed_model: str, base_url: str | None = None) -> OllamaConfig:
+        """Persist Ollama embed_model (and optional base_url) and return refreshed config."""
+        self.get_ollama_config()
+        updates: dict = {}
+        clean_model = str(embed_model or "").strip()
+        if clean_model:
+            updates["embed_model"] = clean_model
+        clean_url = str(base_url or "").strip()
+        if clean_url:
+            updates["base_url"] = clean_url
+        if updates:
+            self.collection.update_one({"config_name": "ollama"}, {"$set": updates}, upsert=True)
+        return self.get_ollama_config()
+
+    def update_agent_embed_config(self, provider: str, model: str = "default") -> AgentConfigModels:
+        """Persist agent_config.embed_model provider/model slot and return refreshed config."""
+        self.get_agent_model_config()
+        clean_provider = str(provider or "ollama").strip().lower() or "ollama"
+        clean_model = str(model or "default").strip() or "default"
+        self.collection.update_one(
+            {"config_name": "agent_config"},
+            {"$set": {"embed_model": {"agent_provider": clean_provider, "agent_model": clean_model}}},
+            upsert=True,
+        )
+        return self.get_agent_model_config()

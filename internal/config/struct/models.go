@@ -23,6 +23,7 @@ type OllamaConfig struct {
 	ConfigName string `bson:"config_name" json:"config_name"`
 	BaseURL    string `bson:"base_url" json:"base_url"`
 	Model      string `bson:"model" json:"model"`
+	EmbedModel string `bson:"embed_model" json:"embed_model"`
 }
 
 type OpenRouterConfig struct {
@@ -35,6 +36,7 @@ type NvidiaConfig struct {
 	ConfigName string `bson:"config_name" json:"config_name"`
 	APIKey     string `bson:"api_key" json:"api_key"`
 	Model      string `bson:"model" json:"model"`
+	EmbedModel string `bson:"embed_model" json:"embed_model"`
 }
 
 type AnthropicConfig struct {
@@ -66,6 +68,7 @@ type OpenAIConfig struct {
 	Model      string `bson:"model" json:"model"`
 	ImgModel   string `bson:"img_model" json:"img_model"`
 	ImgQuality string `bson:"img_quality" json:"img_quality"`
+	EmbedModel string `bson:"embed_model" json:"embed_model"`
 }
 
 func rawBSONMap(value any) (map[string]any, bool) {
@@ -209,6 +212,7 @@ func GetOllamaConfig() OllamaConfig {
 		ConfigName: OLLAMA_CONFIG_NAME,
 		BaseURL:    Env("OLLAMA_BASE_URL", "http://localhost:11434"),
 		Model:      Env("OLLAMA_MODEL", "minimax-m2.7:cloud"),
+		EmbedModel: Env("OLLAMA_EMBED_MODEL", "embeddinggemma-2:latest"),
 	}
 
 	filter := bson.M{"config_name": OLLAMA_CONFIG_NAME}
@@ -226,6 +230,9 @@ func UpdateOllamaConfig(config OllamaConfig) error {
 	}
 	if config.Model != "" {
 		data_config["$set"].(bson.M)["model"] = config.Model
+	}
+	if config.EmbedModel != "" {
+		data_config["$set"].(bson.M)["embed_model"] = config.EmbedModel
 	}
 
 	res, err := databases.MongoManager.UpdateOne(
@@ -299,6 +306,7 @@ func GetNvidiaConfig() NvidiaConfig {
 		ConfigName: "nvidia",
 		APIKey:     Env("NVIDIA_API_KEY", ""),
 		Model:      Env("NVIDIA_MODEL", "nvidia/gpt-3.5-turbo"),
+		EmbedModel: Env("NVIDIA_EMBED_MODEL", "nvidia/nemotron-3.5-embed-1b"),
 	}
 
 	filter := bson.M{"config_name": NVIDIA_CONFIG_NAME}
@@ -319,6 +327,10 @@ func UpdateNvidiaConfig(config NvidiaConfig) error {
 
 	if config.Model != "" {
 		data_config["$set"].(bson.M)["model"] = config.Model
+	}
+
+	if config.EmbedModel != "" {
+		data_config["$set"].(bson.M)["embed_model"] = config.EmbedModel
 	}
 
 	res, err := databases.MongoManager.UpdateOne(
@@ -507,6 +519,7 @@ func GetOpenAIConfig() OpenAIConfig {
 		Model:      Env("OPENAI_MODEL", "gpt-5"),
 		ImgModel:   Env("OPENAI_IMG_MODEL", "gpt-image-2-2026-04-21"),
 		ImgQuality: Env("OPENAI_IMG_QUALITY", "medium"),
+		EmbedModel: Env("OPENAI_EMBED_MODEL", "text-embedding-3-small"),
 	}
 
 	filter := bson.M{"config_name": OPEN_AI_CONFIG_NAME}
@@ -534,6 +547,10 @@ func UpdateOpenAIConfig(config OpenAIConfig) error {
 
 	if config.ImgQuality != "" {
 		data_config["$set"].(bson.M)["img_quality"] = config.ImgQuality
+	}
+
+	if config.EmbedModel != "" {
+		data_config["$set"].(bson.M)["embed_model"] = config.EmbedModel
 	}
 
 	res, err := databases.MongoManager.UpdateOne(

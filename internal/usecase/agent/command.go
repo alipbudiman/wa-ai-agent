@@ -1247,11 +1247,14 @@ func (h *Agents) OllamaConfig(args CommandArgs) {
 		config_help := "Ollama Config Command Usage:\n" +
 			"To set host: `/ollama-config host [hostname]`\n" +
 			"To set model: `/ollama-config model [model_name]`\n" +
+			"To set embed model: `/ollama-config embed-model [embed_model_name]`\n" +
 			"Example: `/ollama-config host http://localhost:11434`\n" +
+			"Example embed: `/ollama-config embed-model embeddinggemma-2:latest`\n" +
 			"\n*See Ollama models on*\n https://ollama.com/search" +
 			"\n\n*Current Ollama Config:*\n" +
 			fmt.Sprintf("- Host: %s\n", ollama_config_info.BaseURL) +
-			fmt.Sprintf("- Model: %s\n", ollama_config_info.Model)
+			fmt.Sprintf("- Model: %s\n", ollama_config_info.Model) +
+			fmt.Sprintf("- Embed Model: %s\n", ollama_config_info.EmbedModel)
 
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 			Conversation: proto.String(config_help),
@@ -1299,10 +1302,38 @@ func (h *Agents) OllamaConfig(args CommandArgs) {
 		return
 	}
 
+	if after, ok := strings.CutPrefix(configText, "embed-model "); ok {
+		embedModel := strings.TrimSpace(after)
+		if embedModel == "" {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/ollama-config embed-model [embed_model_name]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		err := cfg_struct.UpdateOllamaConfig(cfg_struct.OllamaConfig{EmbedModel: embedModel})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to set Ollama embed model. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("Ollama embed model set to '%s'.", embedModel)),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
 	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 		Conversation: proto.String("Invalid config command. Usage:\n" +
 			"To set host: `/ollama-config host [hostname]`\n" +
 			"To set model: `/ollama-config model [model_name]`\n" +
+			"To set embed model: `/ollama-config embed-model [embed_model_name]`\n" +
 			"Example: `/ollama-config host http://localhost:11434`\n" +
 			"\n*See Ollama models on*\n https://ollama.com/search"),
 	}); err != nil {
@@ -1400,11 +1431,14 @@ func (h *Agents) NvidiaConfig(args CommandArgs) {
 			"To set API key: `/nvidia-config api-key [your_api_key]`\n" +
 			"To delete API key: `/nvidia-config api-key delete`\n" +
 			"To set model: `/nvidia-config model [model_name]`\n" +
+			"To set embed model: `/nvidia-config embed-model [embed_model_name]`\n" +
 			"Example: `/nvidia-config api-key sk-xxxxxx`\n" +
+			"Example embed: `/nvidia-config embed-model nvidia/nemotron-3.5-embed-1b`\n" +
 			"\n*See NVIDIA API models on*\n https://build.nvidia.com/models" +
 			"\n*Current NVIDIA Config:*\n" +
 			fmt.Sprintf("- API Key: %s\n", pkg.MaskString(nvidia_config_info.APIKey, 4, 4)) +
-			fmt.Sprintf("- Model: %s\n", nvidia_config_info.Model)
+			fmt.Sprintf("- Model: %s\n", nvidia_config_info.Model) +
+			fmt.Sprintf("- Embed Model: %s\n", nvidia_config_info.EmbedModel)
 
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 			Conversation: proto.String(config_help),
@@ -1460,10 +1494,39 @@ func (h *Agents) NvidiaConfig(args CommandArgs) {
 		return
 	}
 
+	if after, ok := strings.CutPrefix(configText, "embed-model "); ok {
+		embedModel := strings.TrimSpace(after)
+		if embedModel == "" {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/nvidia-config embed-model [embed_model_name]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		err := cfg_struct.UpdateNvidiaConfig(cfg_struct.NvidiaConfig{EmbedModel: embedModel})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to set NVIDIA embed model. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("NVIDIA embed model set to '%s'.", embedModel)),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
 	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 		Conversation: proto.String("Invalid config command. Usage:\n" +
 			"To set NVIDIA API key: `/nvidia-config api-key [your_api_key]`\n" +
 			"To delete API key: `/nvidia-config api-key delete`\n" +
+			"To set model: `/nvidia-config model [model_name]`\n" +
+			"To set embed model: `/nvidia-config embed-model [embed_model_name]`\n" +
 			"Example: `/nvidia-config api-key sk-xxxxxx`"),
 	}); err != nil {
 		log.Printf("failed to send reply message: %v", err)
@@ -1921,12 +1984,15 @@ func (h *Agents) OpenAIConfig(args CommandArgs) {
 			"To set Model: `/openai-config model [model]`\n" +
 			"To set Image Model: `/openai-config img-model [img_model]`\n" +
 			"To set Image Quality: `/openai-config img-quality [low|medium|high|auto]`\n" +
-			"Example: `/openai-config model gpt-5`\n\n" +
+			"To set Embed Model: `/openai-config embed-model [embed_model]`\n" +
+			"Example: `/openai-config model gpt-5`\n" +
+			"Example embed: `/openai-config embed-model text-embedding-3-small`\n\n" +
 			"*Current OpenAI Config:*\n" +
 			fmt.Sprintf("- API Key: %s\n", pkg.MaskString(openai_config_info.APIKey, 4, 4)) +
 			fmt.Sprintf("- Model: %s\n", openai_config_info.Model) +
 			fmt.Sprintf("- Image Model: %s\n", openai_config_info.ImgModel) +
-			fmt.Sprintf("- Image Quality: %s\n", openai_config_info.ImgQuality)
+			fmt.Sprintf("- Image Quality: %s\n", openai_config_info.ImgQuality) +
+			fmt.Sprintf("- Embed Model: %s\n", openai_config_info.EmbedModel)
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 			Conversation: proto.String(config_help),
 		}); err != nil {
@@ -2075,13 +2141,44 @@ func (h *Agents) OpenAIConfig(args CommandArgs) {
 		return
 	}
 
+	if after, ok := strings.CutPrefix(configText, "embed-model "); ok {
+		configArgs := strings.Fields(after)
+		if len(configArgs) != 1 {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/openai-config embed-model [embed_model]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		embedModel := configArgs[0]
+		err := cfg_struct.UpdateOpenAIConfig(cfg_struct.OpenAIConfig{
+			EmbedModel: embedModel,
+		})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to update OpenAI embed model. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("OpenAI embed model set to '%s'.", embedModel)),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
 	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 		Conversation: proto.String("Invalid OpenAI config command. Usage:\n" +
 			"To set API Key: `/openai-config api-key [api_key]`\n" +
 			"To delete API Key: `/openai-config api-key delete`\n" +
 			"To set Model: `/openai-config model [model]`\n" +
 			"To set Image Model: `/openai-config img-model [img_model]`\n" +
-			"To set Image Quality: `/openai-config img-quality [low|medium|high|auto]`"),
+			"To set Image Quality: `/openai-config img-quality [low|medium|high|auto]`\n" +
+			"To set Embed Model: `/openai-config embed-model [embed_model]`"),
 	}); err != nil {
 		log.Printf("failed to send reply message: %v", err)
 	}
@@ -2577,7 +2674,9 @@ func (h *Agents) AgentModelUpdateConfig(args CommandArgs) {
 			"To set code agent model: `/agent-model-config code [provider] [model]`\n" +
 			"To set research agent model: `/agent-model-config research [provider] [model]`\n" +
 			"To set reply agent model: `/agent-model-config reply [provider] [model]`\n" +
+			"To set embed model: `/agent-model-config embed [provider] [model]`\n" +
 			"Example: `/agent-model-config main ollama llama3`\n" +
+			"Example embed: `/agent-model-config embed ollama embeddinggemma-2:latest`\n" +
 			"\n*Current Agent Model Config:*\n" +
 			"- *Main Agent:*\n" +
 			fmt.Sprintf("  - Provider: %s\n", h.config.App.AgentConfigModels.AgentModel.AgentProvider()) +
@@ -2591,6 +2690,10 @@ func (h *Agents) AgentModelUpdateConfig(args CommandArgs) {
 			"- *Reply Agent Model:*\n" +
 			fmt.Sprintf("  - Provider: %s\n", h.config.App.AgentConfigModels.ReplyModel.AgentProvider()) +
 			fmt.Sprintf("  - Model: %s\n", h.config.App.AgentConfigModels.ReplyModel.AgentModel()) +
+			"- *Embed Model:*\n" +
+			fmt.Sprintf("  - Provider: %s\n", h.config.App.AgentConfigModels.EmbedModel.AgentProvider()) +
+			fmt.Sprintf("  - Model: %s\n", h.config.App.AgentConfigModels.EmbedModel.AgentModel()) +
+			"\n*Supported Embed Providers:*\n- ollama (default)\n- openai\n- nvidia\n" +
 			"\n*Supported Providers:*\n- " +
 			strings.Join(list_providers.ListAIProviders, "\n- ")
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
@@ -2737,12 +2840,67 @@ func (h *Agents) AgentModelUpdateConfig(args CommandArgs) {
 		return
 	}
 
+	if after, ok := strings.CutPrefix(configText, "embed "); ok {
+		configArgs := strings.Fields(after)
+		if len(configArgs) != 2 {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/agent-model-config embed [provider] [model]` (providers: ollama, openai, nvidia, default)"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		provider := strings.ToLower(strings.TrimSpace(configArgs[0]))
+		model := strings.TrimSpace(configArgs[1])
+		switch provider {
+		case "ollama", "openai", "nvidia", "default":
+		default:
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid embed provider. Supported embed providers: ollama, openai, nvidia, default."),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		err := cfg_struct.UpdateAgentConfigModels(cfg_struct.AgentConfigModelsDB{
+			EmbedModel: cfg_struct.AgentProvidersAndModelDB{
+				AgentProvider: provider,
+				AgentModel:    model,
+			},
+		})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to update embed model config. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		if model != "" && strings.ToLower(model) != "default" {
+			switch provider {
+			case "ollama":
+				_ = cfg_struct.UpdateOllamaConfig(cfg_struct.OllamaConfig{EmbedModel: model})
+			case "openai":
+				_ = cfg_struct.UpdateOpenAIConfig(cfg_struct.OpenAIConfig{EmbedModel: model})
+			case "nvidia":
+				_ = cfg_struct.UpdateNvidiaConfig(cfg_struct.NvidiaConfig{EmbedModel: model})
+			}
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("Embed model has been updated to provider '%s' and model '%s'.", provider, model)),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
 	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 		Conversation: proto.String("Invalid config command. Usage:\n" +
 			"To set main agent model: `/agent-model-config main [provider] [model]`\n" +
 			"To set code agent model: `/agent-model-config code [provider] [model]`\n" +
 			"To set research agent model: `/agent-model-config research [provider] [model]`\n" +
 			"To set reply agent model: `/agent-model-config reply [provider] [model]`\n" +
+			"To set embed model: `/agent-model-config embed [provider] [model]`\n" +
 			"Example: `/agent-model-config main ollama llama3`"),
 	}); err != nil {
 		log.Printf("failed to send reply message: %v", err)

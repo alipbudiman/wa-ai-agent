@@ -53,6 +53,7 @@ type AgentConfigModelsDB struct {
 	AgentCodeModel AgentProvidersAndModelDB `bson:"agent_code_model"`
 	ResearchModel  AgentProvidersAndModelDB `bson:"research_model"`
 	ReplyModel     AgentProvidersAndModelDB `bson:"reply_model"`
+	EmbedModel     AgentProvidersAndModelDB `bson:"embed_model"`
 }
 
 type AppConfig struct {
@@ -81,6 +82,7 @@ type AgentConfigModels struct {
 	AgentCodeModel AgentProvidersAndModel
 	ResearchModel  AgentProvidersAndModel
 	ReplyModel     AgentProvidersAndModel
+	EmbedModel     AgentProvidersAndModel
 }
 
 func (a AppConfig) GetAIReplyConfig() AIReplyConfig {
@@ -223,6 +225,7 @@ func (a AppConfig) GetAgentConfigModels() AgentConfigModels {
 				AgentCodeModel: AgentProvidersAndModelDB{AgentProvider: string(agentConfigModelDefault), AgentModel: string(agentConfigModelDefault)},
 				ResearchModel:  AgentProvidersAndModelDB{AgentProvider: string(agentConfigModelDefault), AgentModel: string(agentConfigModelDefault)},
 				ReplyModel:     AgentProvidersAndModelDB{AgentProvider: string(agentConfigModelDefault), AgentModel: string(agentConfigModelDefault)},
+				EmbedModel:     AgentProvidersAndModelDB{AgentProvider: "ollama", AgentModel: string(agentConfigModelDefault)},
 			}
 			res, err := databases.MongoManager.InsertOne(
 				Env("MONGODB_DB_ALIAS", "wa_ai_agent"),
@@ -241,15 +244,23 @@ func (a AppConfig) GetAgentConfigModels() AgentConfigModels {
 				AgentCodeModel: AgentProvidersAndModel{AgentProvider: func() string { return default_config.AgentCodeModel.AgentProvider }, AgentModel: func() string { return default_config.AgentCodeModel.AgentModel }},
 				ResearchModel:  AgentProvidersAndModel{AgentProvider: func() string { return default_config.ResearchModel.AgentProvider }, AgentModel: func() string { return default_config.ResearchModel.AgentModel }},
 				ReplyModel:     AgentProvidersAndModel{AgentProvider: func() string { return default_config.ReplyModel.AgentProvider }, AgentModel: func() string { return default_config.ReplyModel.AgentModel }},
+				EmbedModel:     AgentProvidersAndModel{AgentProvider: func() string { return default_config.EmbedModel.AgentProvider }, AgentModel: func() string { return default_config.EmbedModel.AgentModel }},
 			}
 		}
 		return AgentConfigModels{}
+	}
+	if config.EmbedModel.AgentProvider == "" {
+		config.EmbedModel.AgentProvider = "ollama"
+	}
+	if config.EmbedModel.AgentModel == "" {
+		config.EmbedModel.AgentModel = string(agentConfigModelDefault)
 	}
 	return AgentConfigModels{
 		AgentModel:     AgentProvidersAndModel{AgentProvider: func() string { return config.AgentModel.AgentProvider }, AgentModel: func() string { return config.AgentModel.AgentModel }},
 		AgentCodeModel: AgentProvidersAndModel{AgentProvider: func() string { return config.AgentCodeModel.AgentProvider }, AgentModel: func() string { return config.AgentCodeModel.AgentModel }},
 		ResearchModel:  AgentProvidersAndModel{AgentProvider: func() string { return config.ResearchModel.AgentProvider }, AgentModel: func() string { return config.ResearchModel.AgentModel }},
 		ReplyModel:     AgentProvidersAndModel{AgentProvider: func() string { return config.ReplyModel.AgentProvider }, AgentModel: func() string { return config.ReplyModel.AgentModel }},
+		EmbedModel:     AgentProvidersAndModel{AgentProvider: func() string { return config.EmbedModel.AgentProvider }, AgentModel: func() string { return config.EmbedModel.AgentModel }},
 	}
 }
 
@@ -274,6 +285,11 @@ func UpdateAgentConfigModels(config AgentConfigModelsDB) error {
 		update["$set"].(bson.M)["reply_model"] = bson.M{
 			"agent_provider": config.ReplyModel.AgentProvider,
 			"agent_model":    config.ReplyModel.AgentModel,
+		}
+	} else if config.EmbedModel.AgentProvider != "" || config.EmbedModel.AgentModel != "" {
+		update["$set"].(bson.M)["embed_model"] = bson.M{
+			"agent_provider": config.EmbedModel.AgentProvider,
+			"agent_model":    config.EmbedModel.AgentModel,
 		}
 	} else {
 		return fmt.Errorf("no fields to update")

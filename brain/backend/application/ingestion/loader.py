@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 from glob import glob
 import hashlib
+import logging
 import os
 from pathlib import Path
 import shutil
-from typing import List
+from typing import Any, List
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -18,23 +19,40 @@ from langchain_community.document_loaders import (
     WebBaseLoader,
 )
 from langchain_mongodb import MongoDBAtlasVectorSearch
-from langchain_openai import OpenAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel, Field
 
+from backend.application.ai.models import MAIN_AGENT, CODE_AGENT, REASEARCH_AGENT, REPLY_AGENT
+from backend.application.ingestion.kb_index import (
+    KBChunkIndex,
+    KBIndexWorker,
+    compute_chunk_key,
+)
+from backend.application.ingestion.text_embedding import (
+    OLLAMA_DEFAULT_DIMENSIONS,
+    OLLAMA_DEFAULT_MODEL,
+    PROVIDER_OLLAMA,
+    PROVIDER_OPENAI,
+    EmbeddingNotReadyError,
+    check_embed_readiness,
+    default_text_embedders,
+    resolve_provider_order,
+)
 from backend.infrastructure.database.database import MongoDB
 from config.config import Config
 
-from backend.application.ai.models import MAIN_AGENT, CODE_AGENT, REASEARCH_AGENT, REPLY_AGENT
+logger = logging.getLogger("uvicorn.error")
 
 
 class MissingEmbeddingsConfig(Embeddings):
-    """Keeps the API online while vector features wait for an API key."""
+    """Keeps the API online while vector features wait for an embedding provider."""
 
     def _raise_missing_key(self):
-        raise RuntimeError(
-            "OpenAI embeddings are not configured. Set OPENAI_API_KEY or save an OpenAI API key "
-            "in manager_bot_config before using RAG, ingestion, or vector search features."
+        raise EmbeddingNotReadyError(
+            "Belum ada model embedding yang siap (Ollama/OpenAI/NVIDIA). "
+            "Unduh model Ollama default dengan `ollama pull embeddinggemma-2:latest` "
+            "atau atur provider via `/ollama-config`, `/openai-config`, `/nvidia-config`, "
+            "atau `/agent-model-config embed`."
         )
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -89,6 +107,8 @@ class DocumentIngestResult(BaseModel):
     total_chunks: int = 0
     total_chars: int = 0
     replaced_chunks: int = 0
+    embedding_provider: str | None = None
+    embedding_model: str | None = None
     sources: List[IngestedDocumentInfo] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
@@ -105,9 +125,9 @@ class DocumentDeleteResult(BaseModel):
 class DocumentLoader:
     SUPPORTED_AGENT_COLLECTIONS = (MAIN_AGENT, CODE_AGENT, REASEARCH_AGENT, REPLY_AGENT)
     DEFAULT_COLLECTION_NAME = REPLY_AGENT
-    EMBEDDING_PROVIDER = "openai"
-    EMBEDDING_MODEL = "text-embedding-3-small"
-    EMBEDDING_DIMENSIONS = 1536
+    EMBEDDING_PROVIDER = PROVIDER_OLLAMA
+    EMBEDDING_MODEL = OLLAMA_DEFAULT_MODEL
+    EMBEDDING_DIMENSIONS = OLLAMA_DEFAULT_DIMENSIONS
     VECTOR_INDEX_NAME = "vector_index"
     CHUNK_SIZE = 900
     CHUNK_OVERLAP = 120
@@ -121,6 +141,13 @@ class DocumentLoader:
         self.documents_collection = self.db.get_collection(self.collection_name)
         self.config = Config()
         self.open_ai_config = self.config.get_openai_config()
+        self.embedders = default_text_embedders(config=self.config)
+        self.kb_index = KBChunkIndex(
+            collection_name=self.collection_name,
+            config=self.config,
+            embedders=self.embedders,
+        )
+        KBIndexWorker.get_instance().register_index(self.kb_index)
         self.embeddings = self.create_embeddings()
         self.supported_ext = list(self.SUPPORTED_EXT)
         self.supported_urls = list(self.SUPPORTED_URLS)
@@ -148,19 +175,26 @@ class DocumentLoader:
 
         return clean_collection_name
 
-    def create_embeddings(self) -> Embeddings:
-        self.open_ai_config = self.config.get_openai_config()
-        api_key = (self.open_ai_config.api_key or os.getenv("OPENAI_API_KEY") or "").strip()
-        if not api_key:
-            return MissingEmbeddingsConfig()
+    def get_embed_readiness(self, *, force: bool = True) -> dict[str, Any]:
+        """Return live readiness status across Ollama, OpenAI, and NVIDIA."""
+        return check_embed_readiness(self.embedders, config=self.config, force=force)
 
-        return OpenAIEmbeddings(
-            model=self.EMBEDDING_MODEL,
-            api_key=api_key,
-        )
+    def create_embeddings(self) -> Embeddings:
+        """Select the highest-priority ready embedder (Ollama default -> OpenAI -> NVIDIA)."""
+        self.open_ai_config = self.config.get_openai_config()
+        order = resolve_provider_order(config=self.config)
+        for provider in order:
+            embedder = self.embedders.get(provider)
+            if embedder is not None and embedder.is_configured():
+                return embedder
+        return MissingEmbeddingsConfig()
 
     def refresh_vector_store(self):
-        """Refresh embedding client from the latest OpenAI config."""
+        """Refresh embedding client caches from the latest DB config."""
+        for embedder in self.embedders.values():
+            invalidate = getattr(embedder, "invalidate_cache", None)
+            if callable(invalidate):
+                invalidate()
         self.embeddings = self.create_embeddings()
         self.vector_store = MongoDBAtlasVectorSearch(
             collection=self.documents_collection,
@@ -184,18 +218,69 @@ class DocumentLoader:
         score_threshold: float = 0.7,
         filter: dict = None,
     ) -> list[tuple[Document, float]]:
-        """Search documents and keep only results above a relevance threshold."""
-        self.refresh_vector_store()
-        results = self.vector_store.similarity_search_with_relevance_scores(
-            query,
+        """Search documents across multi-provider spaces with RRF fusion + fallback."""
+        results = self.kb_index.search_hybrid(
+            query=query,
             k=k,
+            score_threshold=score_threshold,
             pre_filter=filter,
         )
-        return [
-            (doc, score)
-            for doc, score in results
-            if score is not None and score >= score_threshold
-        ]
+        if results:
+            return results
+
+        # Graceful fallback to legacy Atlas vector search when configured with OpenAI
+        openai_embedder = self.embedders.get(PROVIDER_OPENAI)
+        if openai_embedder is not None and openai_embedder.is_configured():
+            try:
+                atlas_store = MongoDBAtlasVectorSearch(
+                    collection=self.documents_collection,
+                    embedding=openai_embedder,
+                    index_name=self.VECTOR_INDEX_NAME,
+                )
+                atlas_results = atlas_store.similarity_search_with_relevance_scores(
+                    query,
+                    k=k,
+                    pre_filter=filter,
+                )
+                return [
+                    (doc, score)
+                    for doc, score in atlas_results
+                    if score is not None and score >= score_threshold
+                ]
+            except Exception as exc:
+                logger.debug("Legacy Atlas vector search fallback skipped (%s): %s", self.collection_name, exc)
+
+        return []
+
+    def grep_chunks(
+        self,
+        patterns: list[str],
+        *,
+        category: str = "",
+        source: str = "",
+        limit: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Exact/regex chunk grep for Agentic Search (works even without embeddings)."""
+        pre_filter: dict[str, Any] = {}
+        if category and str(category).strip():
+            pre_filter["category"] = str(category).strip()
+        if source and str(source).strip():
+            pre_filter["source"] = str(source).strip()
+        return self.kb_index.grep_chunks(
+            patterns,
+            pre_filter=pre_filter or None,
+            limit=limit,
+        )
+
+    def read_chunk_window(
+        self,
+        source: str,
+        chunk_index: int,
+        *,
+        radius: int = 1,
+    ) -> list[dict[str, Any]]:
+        """Read neighboring chunks around a hit for complete context."""
+        return self.kb_index.read_chunk_window(source, chunk_index, radius=radius)
 
     def get_supported_document_type(self) -> SupportedDocumentType:
         return self.supported_document_type()
@@ -317,6 +402,11 @@ class DocumentLoader:
 
         return docs
 
+    def _primary_listing_collection(self):
+        if self.kb_index.chunks_collection.find_one({}, {"_id": 1}) is not None:
+            return self.kb_index.chunks_collection
+        return self.documents_collection
+
     def get_list_saved_docs(self) -> DocumentListResponse:
         """Get list of saved documents with detail info."""
         pipeline = [
@@ -338,7 +428,8 @@ class DocumentLoader:
         ]
 
         documents = []
-        for row in self.documents_collection.aggregate(pipeline):
+        listing_col = self._primary_listing_collection()
+        for row in listing_col.aggregate(pipeline):
             source = row["_id"]
             documents.append(
                 DocumentInfo(
@@ -360,29 +451,29 @@ class DocumentLoader:
         )
 
     def count_document_by_source(self, source: str) -> int:
-        """Find document by source."""
+        """Count chunks for a document source across neutral/legacy store."""
+        neutral_count = self.kb_index.chunks_collection.count_documents({"source": source})
+        if neutral_count > 0:
+            return neutral_count
         return self.documents_collection.count_documents({"source": source})
 
     def delete_document_vectors_by_source(self, source: str) -> int:
-        """Delete vector chunks for a source without deleting the hard document."""
-        res = self.documents_collection.delete_many({"source": source})
-        return res.deleted_count
+        """Delete chunks & vectors for a source across all provider spaces."""
+        return self.kb_index.delete_by_filter({"source": source})
 
     def delete_stale_document_vectors_by_source(self, source: str, keep_batch_id: str) -> int:
-        """Delete old vector chunks for a source after a replacement batch succeeds."""
-        res = self.documents_collection.delete_many({
+        """Delete old chunks/vectors for a source after a replacement batch succeeds."""
+        return self.kb_index.delete_by_filter({
             "source": source,
             "ingest_batch_id": {"$ne": keep_batch_id},
         })
-        return res.deleted_count
 
     def delete_stale_document_vectors_by_document_key(self, document_key: str, keep_batch_id: str) -> int:
-        """Delete old vector chunks for a stable document key after a replacement succeeds."""
-        res = self.documents_collection.delete_many({
+        """Delete old chunks/vectors for a stable document key after replacement."""
+        return self.kb_index.delete_by_filter({
             "document_key": document_key,
             "ingest_batch_id": {"$ne": keep_batch_id},
         })
-        return res.deleted_count
 
     def _existing_sources_by_document_key(self, document_keys: set[str]) -> dict[str, set[str]]:
         if not document_keys:
@@ -394,8 +485,12 @@ class DocumentLoader:
         ]
 
         existing: dict[str, set[str]] = {}
-        for row in self.documents_collection.aggregate(pipeline):
-            existing[row["_id"]] = {source for source in row.get("sources", []) if source}
+        for col in (self.kb_index.chunks_collection, self.documents_collection):
+            for row in col.aggregate(pipeline):
+                bucket = existing.setdefault(row["_id"], set())
+                for source in row.get("sources", []):
+                    if source:
+                        bucket.add(source)
         return existing
 
     def _delete_hard_document_by_source(self, source: str) -> tuple[bool, str | None]:
@@ -423,8 +518,8 @@ class DocumentLoader:
         return True, None
 
     def delete_document_by_source(self, source: str) -> DocumentDeleteResult:
-        """Delete document vectors and the stored hard document."""
-        res = self.documents_collection.delete_many({"source": source})
+        """Delete document vectors across all spaces and the stored hard document."""
+        deleted_count = self.kb_index.delete_by_filter({"source": source})
         hard_deleted, hard_delete_error = self._delete_hard_document_by_source(source)
         warning = None
 
@@ -433,8 +528,8 @@ class DocumentLoader:
 
         return DocumentDeleteResult(
             source=source,
-            deleted=res.deleted_count > 0 or hard_deleted,
-            deleted_vectors=res.deleted_count,
+            deleted=deleted_count > 0 or hard_deleted,
+            deleted_vectors=deleted_count,
             hard_deleted=hard_deleted,
             hard_delete_error=hard_delete_error,
             warning=warning,
@@ -489,10 +584,16 @@ class DocumentLoader:
         file_paths: list = None,
         category: str = "general",
     ) -> DocumentIngestResult | None:
-        """Ingest documents into MongoDB vector store."""
+        """Ingest documents using multi-provider embeddings (Ollama default -> OpenAI -> NVIDIA)."""
         self.refresh_vector_store()
-        if self.open_ai_config.api_key == "":
-            raise ValueError("OpenAI API key is required. Please set it in the configuration. if you in bot, type `/openai-config` to set it.")
+        readiness = self.get_embed_readiness(force=True)
+        if not readiness["any_ready"]:
+            raise EmbeddingNotReadyError(
+                readiness["prompt_message"],
+                readiness=readiness,
+                ollama_model=readiness["ollama_model"],
+                ollama_reachable=readiness["ollama_reachable"],
+            )
 
         clean_category = (category or "").strip() or "general"
         all_docs = []
@@ -541,8 +642,10 @@ class DocumentLoader:
             source_chunk_counters[source] = source_chunk_index + 1
             document_keys.add(document_key)
             sources_by_document_key.setdefault(document_key, set()).add(source)
+            chunk_key = compute_chunk_key(ingest_batch_id, source, source_chunk_index)
 
             chunk.metadata.update({
+                "chunk_key": chunk_key,
                 "chunk_id": chunk_index,
                 "chunk_index": source_chunk_index,
                 "document_id": document_key,
@@ -554,9 +657,6 @@ class DocumentLoader:
                 "char_count": len(chunk.page_content),
                 "ingested_at": ingested_at,
                 "ingest_batch_id": ingest_batch_id,
-                "embedding_provider": self.EMBEDDING_PROVIDER,
-                "embedding_model": self.EMBEDDING_MODEL,
-                "embedding_dimensions": self.EMBEDDING_DIMENSIONS,
             })
 
             stats = source_stats.setdefault(
@@ -577,7 +677,7 @@ class DocumentLoader:
 
         existing_sources_by_key = self._existing_sources_by_document_key(document_keys)
 
-        self.vector_store.add_documents(chunks)
+        provider_used, model_used, _dims, embed_warnings = self.kb_index.embed_with_fallback(chunks)
 
         replaced_chunks = 0
         for source in source_chunk_counters:
@@ -586,7 +686,7 @@ class DocumentLoader:
         for document_key in document_keys:
             replaced_chunks += self.delete_stale_document_vectors_by_document_key(document_key, ingest_batch_id)
 
-        warnings = []
+        warnings = list(embed_warnings)
         for document_key, old_sources in existing_sources_by_key.items():
             current_sources = sources_by_document_key.get(document_key, set())
             for old_source in old_sources - current_sources:
@@ -599,23 +699,21 @@ class DocumentLoader:
             for stats in sorted(source_stats.values(), key=lambda item: (item["display_name"], item["source"]))
         ]
 
-        print(f"Berhasil simpan {len(chunks)} chunks ke MongoDB")
+        print(f"Berhasil simpan {len(chunks)} chunks ke MongoDB via {provider_used} ({model_used})")
         return DocumentIngestResult(
+            message=f"documents ingested to MongoDB vector store via {provider_used} ({model_used})",
             total_sources=len(sources),
             total_chunks=len(chunks),
             total_chars=sum(item.total_chars for item in sources),
             replaced_chunks=replaced_chunks,
+            embedding_provider=provider_used,
+            embedding_model=model_used,
             sources=sources,
             warnings=warnings,
         )
 
     def create_vector_index(self, v_store):
-        """
-        Create vector search index.
-
-        Args:
-            v_store: Vector store
-        """
+        """Best-effort Atlas vector search index creation (safe no-op on Community Edition)."""
         index_name = self.VECTOR_INDEX_NAME
 
         try:
@@ -625,15 +723,12 @@ class DocumentLoader:
             if index_exists:
                 return
 
-            print(f"Membuat vector search index '{index_name}'...")
+            logger.info("Membuat Atlas vector search index '%s'...", index_name)
             v_store.create_vector_search_index(
-                dimensions=self.EMBEDDING_DIMENSIONS,
+                dimensions=1536,
                 wait_until_complete=30,
             )
-
         except Exception as exc:
-            print(f"Gagal mengecek/membuat index: {exc}")
-            v_store.create_vector_search_index(
-                dimensions=self.EMBEDDING_DIMENSIONS,
-                wait_until_complete=30,
-            )
+            # MongoDB Community Edition does not support $listSearchIndexes /
+            # Atlas Vector Search; LocalVectorSpace handles cosine search natively.
+            logger.debug("Skipping Atlas vector index creation on '%s': %s", self.collection_name, exc)

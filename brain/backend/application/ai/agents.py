@@ -1,4 +1,5 @@
 from typing import Any
+import asyncio
 import logging
 import json
 import os
@@ -25,6 +26,14 @@ from backend.application.ai.tools.scheduler import SchedulerTools
 from backend.application.ai.code import AgentCodeUsecase
 from backend.application.ai.reaserch import ResearchAgentUsecase
 from backend.application.ingestion.loader import DocumentLoader
+from backend.application.ingestion.kb_index import KBIndexWorker
+from backend.application.ingestion.text_embedding import (
+    OLLAMA_DEFAULT_MODEL,
+    PROVIDER_OLLAMA,
+    EmbeddingNotReadyError,
+    check_embed_readiness,
+    download_and_activate_ollama_embed,
+)
 from backend.application.ai.models import MAIN_AGENT
 from backend.application.ai.tools.tools_builder import ToolsBuilder
 from backend.application.ai.helper import minimax_helper
@@ -39,11 +48,12 @@ from langgraph.graph import StateGraph, START, END # pyright: ignore[reportMissi
 from langgraph.graph import MessagesState
 from langgraph.prebuilt import ToolNode
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, RemoveMessage, ToolMessage
+from langchain_core.tools import StructuredTool
 from langchain_community.agent_toolkits import FileManagementToolkit
 
 from langchain_core.messages import trim_messages
 from typing_extensions import Literal
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing_extensions import NotRequired
 
 
@@ -70,20 +80,17 @@ class FeedBackType(BaseModel):
 
 class ChatAgentUseCase:
     # Tools an UNATTENDED scheduled turn must never get (RunScheduledTurn):
-    # - broadcast_message: mass-messaging with no on-hold/confirmation gate;
-    # - send_message / send_file: delivery is the scheduler engine's job and
-    #   the single on-hold pending slot belongs to the admin's interactive
-    #   chat (a scheduled turn must not occupy or overwrite it);
     # - simple_exec / screen_command: unattended shell/terminal execution;
     # - delete_file_dir: destructive and gated by human confirmation that an
     #   unattended run can never give.
-    # Excluding them also removes every route into the human_feedback node
-    # from a scheduled turn (their markers are the only confirmation gates).
+    # Outbound messaging tools (send_message, send_file, broadcast_message) ARE
+    # allowed in admin-authorized scheduled turns and are bound with hitl=False
+    # so they deliver directly without touching the admin's interactive on-hold
+    # slot or requiring /send / /file-send confirmation.
+    # Excluding shell/delete tools still removes every route into the
+    # human_feedback node from a scheduled turn.
     SCHEDULED_TURN_EXCLUDED_TOOLS = frozenset(
         {
-            "broadcast_message",
-            "send_message",
-            "send_file",
             "simple_exec",
             "screen_command",
             "delete_file_dir",
@@ -186,6 +193,7 @@ class ChatAgentUseCase:
         self.filex_tool = FileX()
         self.tools_builder = ToolsBuilder()
         self.agent_reply = ReplyAgentUsecase()
+        self.reply_memory = self.agent_reply.memory_store
         self.agent_code = AgentCodeUsecase()
         self.agent_reaserch = ResearchAgentUsecase()
         self.doc_loader = DocumentLoader(collection_name=MAIN_AGENT)
@@ -230,6 +238,7 @@ class ChatAgentUseCase:
         self._tool_node_cache: dict[str, ToolNode] = {}
         self._human_interrup_chche: dict[str, str] = {} # user number -> interruption message
         self._pending_sensitive_tool_calls: dict[str, list[dict]] = {}
+        self._pending_embed_setup: dict[str, dict[str, Any]] = {} # send_to -> pending Ollama embed download confirmation
         self._process_diagram_mermaid = ""
         self._reasoning = True
     
@@ -1021,6 +1030,15 @@ class ChatAgentUseCase:
             "For internal, uploaded, business, or mutable factual claims, do not use stale history when current source data is unavailable."
         )))
 
+        if state.get("scheduled_turn"):
+            payload.append(SystemMessage(content=(
+                "SCHEDULED TURN EXECUTION POLICY (AUTONOMOUS / NO-HITL SEND):\n"
+                "- This turn is an unattended, admin-authorized scheduled task.\n"
+                "- Outbound send tools (`send_message`, `send_file`, `broadcast_message`) run with HITL disabled (`hitl=False`) and send directly without on-hold or `/send` / `/file-send` confirmation.\n"
+                "- When the scheduled instruction specifies a recipient (number/JID) and message/file/broadcast, execute the send tool directly without pausing to ask for human confirmation.\n"
+                "- Still follow file rules (`playground/` directory and compress non-media files before `send_file`) and report the actual delivery outcome in your final summary."
+            )))
+
         custom_tool_context = str(state.get("custom_tool_context") or "").strip()
         if custom_tool_context:
             custom_tool_action_rule = (
@@ -1317,6 +1335,10 @@ class ChatAgentUseCase:
         # `actor` is the actual human sender's JID/number for admin authorization.
         actor = (state.get("actor") or sender) if state else ""
         delivery_target = sender if (sender and actor and sender != actor) else None
+        is_scheduled_turn = bool(state and state.get("scheduled_turn"))
+        # Interactive chats require HITL on-hold for cross-recipient sends;
+        # admin-authorized scheduled turns bypass HITL so outbound sends run autonomously.
+        send_hitl = not is_scheduled_turn
         
         dynamic_tools = [
             # dynamic tool that needs access to state (sender) must be generated here
@@ -1327,8 +1349,8 @@ class ChatAgentUseCase:
             self.websearch_tool.websearch_tool(sender=sender),
             self.db_access_tool.get_current_pending_message(sender=sender),
             self.db_access_tool.get_historical_pending_messages(sender=sender),
-            self.wa_integration_tool.send_message(sender=sender),
-            self.wa_integration_tool.send_file(sender=sender),
+            self.wa_integration_tool.send_message(sender=sender, hitl=send_hitl),
+            self.wa_integration_tool.send_file(sender=sender, hitl=send_hitl),
             self.wa_integration_tool.get_all_contacts(sender=sender),
             self.terminalx_tool.simple_exec(sender=sender),
             self.filex_tool.generate_images(sender=sender),
@@ -1340,6 +1362,16 @@ class ChatAgentUseCase:
             self.scheduler_tools.delete_scheduled_task(sender=actor),
             self.scheduler_tools.list_scheduled_task_runs(sender=actor),
         ]
+
+        reply_memory = getattr(self, "reply_memory", None)
+        if reply_memory is not None:
+            dynamic_tools.extend([
+                reply_memory.make_search_reply_conversations_tool(),
+                reply_memory.make_get_reply_conversation_history_tool(),
+                reply_memory.make_list_reply_conversation_threads_tool(),
+            ])
+        if getattr(self, "doc_loader", None) is not None:
+            dynamic_tools.append(self._make_embed_setup_tool(sender=sender, actor=actor))
 
         custom_tool_catalog = self.tools_builder.get_tools_builder_list(agent_type=MAIN_AGENT)
         if custom_tool_catalog:
@@ -1712,6 +1744,179 @@ class ChatAgentUseCase:
             f"Hasil akhir akan dikirim otomatis ke chat ini setelah selesai."
         )
 
+    @staticmethod
+    def _parse_embed_confirmation_reply(text: str) -> str:
+        """Parse simple user/admin reply ('ya'/'setuju' vs 'tidak'/'batal') for embed model download."""
+        clean = str(text or "").strip().lower()
+        if not clean:
+            return ""
+        tokens = re.findall(r"[a-z0-9]+", clean)
+        if not tokens:
+            return ""
+        cancel_words = {"tidak", "nggak", "gak", "ga", "no", "batal", "cancel", "jangan", "tolak", "skip", "tdk"}
+        approve_words = {"ya", "iya", "yup", "yes", "ok", "oke", "setuju", "boleh", "gas", "lanjut", "download", "unduh", "approve", "acc", "siap"}
+        if len(tokens) <= 5:
+            if any(t in cancel_words for t in tokens):
+                return "cancel"
+            if any(t in approve_words for t in tokens):
+                return "approve"
+        return minimax_helper.parse_approval_decision(clean)
+
+    def _queue_embed_download_confirmation(
+        self,
+        send_to: str,
+        *,
+        readiness: dict[str, Any] | None = None,
+        model: str | None = None,
+    ) -> str:
+        info = readiness or check_embed_readiness(self.doc_loader.embedders, config=self.config, force=True)
+        target_model = (model or info.get("ollama_model") or OLLAMA_DEFAULT_MODEL).strip()
+        self._pending_embed_setup[send_to] = {
+            "model": target_model,
+            "requested_at": time.time(),
+            "readiness": info,
+        }
+        prompt = str(info.get("prompt_message") or "").strip()
+        if not prompt:
+            prompt = (
+                f"Apakah admin setuju saya mengunduh model embedding Ollama `{target_model}` "
+                f"dan mengaktifkannya otomatis sebagai default? (Jawab *ya*/*setuju* atau *tidak*/*batal*)"
+            )
+        return prompt
+
+    async def _handle_pending_embed_confirmation(
+        self,
+        messages: str,
+        *,
+        number: str,
+        send_to: str,
+    ) -> bool:
+        """Handle a pending admin confirmation to download & activate the Ollama embed model."""
+        pending = self._pending_embed_setup.get(send_to)
+        if not pending:
+            return False
+
+        if (time.time() - float(pending.get("requested_at", 0))) > 900:
+            self._pending_embed_setup.pop(send_to, None)
+            return False
+
+        decision = self._parse_embed_confirmation_reply(messages)
+        if not decision:
+            return False
+
+        target_model = str(pending.get("model") or OLLAMA_DEFAULT_MODEL).strip()
+        if decision == "cancel":
+            self._pending_embed_setup.pop(send_to, None)
+            self.wa_integration_tool.request_send_message(
+                send_to,
+                (
+                    "❌ Pengunduhan model embedding Ollama dibatalkan.\n"
+                    "Anda dapat mengatur provider embedding kapan saja via `/ollama-config embed-model [model]`, "
+                    "`/openai-config embed-model [model]`, `/nvidia-config embed-model [model]`, "
+                    "atau `/agent-model-config embed [ollama|openai|nvidia] [model]`."
+                ),
+                send_to,
+            )
+            return True
+
+        is_admin = False
+        try:
+            is_admin = bool(self.db_access_tool.is_admin(number))
+        except Exception as err:
+            logger.warning("Failed checking admin status for %s during embed setup: %s", number, err)
+
+        if not is_admin:
+            self.wa_integration_tool.request_send_message(
+                send_to,
+                (
+                    "⛔ Maaf, hanya *admin* yang dapat menyetujui pengunduhan dan konfigurasi otomatis "
+                    f"model embedding Ollama `{target_model}`. Silakan minta admin membalas *ya* / *setuju*."
+                ),
+                send_to,
+            )
+            return True
+
+        self._pending_embed_setup.pop(send_to, None)
+        self.wa_integration_tool.request_send_message(
+            send_to,
+            (
+                f"⏳ Admin menyetujui. Mengunduh model embedding Ollama `{target_model}` "
+                "dan mengaktifkannya otomatis sebagai default..."
+            ),
+            send_to,
+        )
+
+        ollama_emb = self.doc_loader.embedders.get(PROVIDER_OLLAMA)
+        ok, detail = await asyncio.to_thread(
+            download_and_activate_ollama_embed,
+            model=target_model,
+            config=self.config,
+            embedder=ollama_emb,
+        )
+        if ok:
+            try:
+                self.doc_loader.refresh_vector_store()
+                self.agent_reply.doc_loader.refresh_vector_store()
+                KBIndexWorker.get_instance().wake()
+            except Exception as ref_err:
+                logger.debug("Post-download refresh warning: %s", ref_err)
+
+        self.wa_integration_tool.request_send_message(send_to, detail, send_to)
+        return True
+
+    def _make_embed_setup_tool(self, sender: str, actor: str) -> StructuredTool:
+        class EmbedSetupInput(BaseModel):
+            request_download: bool = Field(
+                default=False,
+                description="Set True jika user ingin mengunduh/mengaktifkan model embedding Ollama.",
+            )
+            ollama_model: str = Field(
+                default="",
+                description="Opsional: nama model embedding Ollama custom (kosongkan untuk default).",
+            )
+
+        def _check_or_setup(request_download: bool = False, ollama_model: str = "") -> str:
+            readiness = check_embed_readiness(self.doc_loader.embedders, config=self.config, force=True)
+            target_model = (ollama_model or readiness.get("ollama_model") or OLLAMA_DEFAULT_MODEL).strip()
+            if not readiness["any_ready"] or request_download:
+                prompt = self._queue_embed_download_confirmation(
+                    sender or actor,
+                    readiness=readiness,
+                    model=target_model,
+                )
+                return json.dumps(
+                    {
+                        "status": "confirmation_required",
+                        "any_ready": readiness["any_ready"],
+                        "ollama_model": target_model,
+                        "providers": readiness["providers"],
+                        "preferred_order": readiness["preferred_order"],
+                        "message_to_user": prompt,
+                    },
+                    ensure_ascii=False,
+                )
+            return json.dumps(
+                {
+                    "status": "ready",
+                    "any_ready": True,
+                    "active_providers": readiness["active_providers"],
+                    "preferred_order": readiness["preferred_order"],
+                    "providers": readiness["providers"],
+                },
+                ensure_ascii=False,
+            )
+
+        return StructuredTool.from_function(
+            func=_check_or_setup,
+            name="check_or_setup_embed_model",
+            description=(
+                "Cek kesiapan model embedding (Ollama default, OpenAI, NVIDIA) untuk RAG/memory. "
+                "Jika belum ada model embedding yang siap atau user meminta download model Ollama, "
+                "tool ini menyiapkan konfirmasi agar admin cukup membalas 'ya'/'setuju' untuk download & set otomatis."
+            ),
+            args_schema=EmbedSetupInput,
+        )
+
     def extract_ai_content(self, messages: list) -> str:
         """
         Extract the latest non-empty assistant text from graph message state.
@@ -1898,6 +2103,13 @@ class ChatAgentUseCase:
                 self.wa_integration_tool.request_send_message(send_to, command_response, send_to)
                 return
 
+            if not is_system and await self._handle_pending_embed_confirmation(
+                messages,
+                number=number,
+                send_to=send_to,
+            ):
+                return
+
             input_messages = []
             config = {"configurable": {"thread_id": group_id if group_id else number}}
             
@@ -1992,6 +2204,13 @@ class ChatAgentUseCase:
                 tool_call_count=count_tool_calls(result),
             )
             self.wa_integration_tool.request_send_message(send_to, results_message, send_to)
+        except EmbeddingNotReadyError as embed_err:
+            prompt = self._queue_embed_download_confirmation(
+                send_to,
+                readiness=embed_err.readiness or None,
+                model=embed_err.ollama_model,
+            )
+            self.wa_integration_tool.request_send_message(send_to, prompt, send_to)
         except Exception as e:
             logger.exception("ChatAgent failed for %s", number)
             self.db_access_tool.db_set_log_system(LogSystemEntry(
@@ -2047,6 +2266,7 @@ class ChatAgentUseCase:
         # scheduled turn starts from a clean routing slate.
         pending_calls_snapshot = self._pending_sensitive_tool_calls.pop(number, None)
         interrupt_snapshot = self._human_interrup_chche.pop(number, None)
+        embed_setup_snapshot = self._pending_embed_setup.pop(number, None)
 
         try:
             try:
@@ -2079,7 +2299,7 @@ class ChatAgentUseCase:
                 "custom_tool_query": messages,
                 "custom_tool_context": "",
                 # Gates the toolset down to the scheduled-safe subset (no
-                # broadcast/shell/destructive/messaging tools) for this turn.
+                # shell/destructive tools; outbound send tools run with hitl=False).
                 "scheduled_turn": True,
             }, config=config)
 
@@ -2157,3 +2377,7 @@ class ChatAgentUseCase:
                 self._human_interrup_chche[number] = interrupt_snapshot
             else:
                 self._human_interrup_chche.pop(number, None)
+            if embed_setup_snapshot is not None:
+                self._pending_embed_setup[number] = embed_setup_snapshot
+            else:
+                self._pending_embed_setup.pop(number, None)

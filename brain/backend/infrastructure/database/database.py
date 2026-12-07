@@ -128,6 +128,10 @@ class MongoDB:
     SCHEDULED_TASKS_COLLECTION = "scheduled_tasks"
     SCHEDULED_TASK_RUNS_COLLECTION = "scheduled_task_runs"
     SCHEDULED_RUN_TTL_SECONDS = int(os.getenv('SCHEDULED_RUN_TTL_SECONDS', (3600 * 24) * 30))
+    # Reply agent conversation memory + multi-provider KB index collections
+    REPLY_CONVERSATION_MEMORY_COLLECTION = "reply_conversation_memory"
+    KB_CHUNKS_PREFIX = "kb_chunks_"
+    KB_VECTOR_PREFIX = "kb_vec_"
 
     @classmethod
     def escalation_ttl_index(cls):

@@ -37,12 +37,18 @@ from backend.application.ai.tools.dbaccess import DBAcess
 from config.config import Config
 from backend.application.ingestion.loader import DocumentLoader
 from backend.application.ai.models import REPLY_AGENT
+from backend.application.ai.memory.conversation_memory import (
+    ConversationMemoryStore,
+    ReplyAgenticSearch,
+)
 
 class State(MessagesState):
     summary: NotRequired[str]
     sender: NotRequired[str]
     rag_context: NotRequired[str]
     rag_query: NotRequired[str]
+    memory_context: NotRequired[str]
+    agentic_search_context: NotRequired[str]
     catalog_context: NotRequired[str]
     catalog_message_sent: NotRequired[bool]
     custom_tool_context: NotRequired[str]
@@ -119,6 +125,12 @@ class ReplyAgentUsecase:
         self._reasoning = True
 
         self.doc_loader = DocumentLoader(collection_name=REPLY_AGENT)
+        self.memory_store = ConversationMemoryStore(config=self.config)
+        self.agentic_search = ReplyAgenticSearch(
+            memory_store=self.memory_store,
+            doc_loader=self.doc_loader,
+            make_llm=self.__llm,
+        )
 
         self.sys_msg = (
             "You are a reply agent named Sofia for Universitas Metamedia, a helpful assistant for questions about Universitas Metamedia. "
@@ -209,6 +221,51 @@ class ReplyAgentUsecase:
         except Exception as e:
             logger.error(f"RAG retrieve error: {e}")
             return {"rag_context": ""}
+
+    def __retrieve_memory(self, state: State):
+        """Retrieve relevant past conversation turns for this user via RAG + keyword search."""
+        try:
+            sender = str(state.get("sender") or "").strip()
+            if not sender:
+                return {"memory_context": ""}
+
+            query = str(state.get("rag_query") or "").strip()
+            if not query:
+                query = self.__latest_user_text(state, max_messages=1)
+            if not query:
+                return {"memory_context": ""}
+
+            hits = self.memory_store.hybrid_search(
+                query=query,
+                thread_id=sender,
+                limit=5,
+                score_threshold=0.52,
+            )
+            memory_context = self.memory_store.format_hits_for_prompt(hits, max_chars=2200)
+            return {"memory_context": memory_context}
+        except Exception as e:
+            logger.error(f"Reply memory retrieve error: {e}")
+            return {"memory_context": ""}
+
+    def __agentic_search(self, state: State):
+        """Run bounded Corrective Agentic Search over conversation memory and KB chunks."""
+        try:
+            sender = str(state.get("sender") or "").strip()
+            query = str(state.get("rag_query") or "").strip()
+            if not query:
+                query = self.__latest_user_text(state, max_messages=1)
+            if not query:
+                return {"agentic_search_context": ""}
+
+            res = self.agentic_search.run(
+                query=query,
+                sender=sender,
+                existing_rag_context=str(state.get("rag_context") or ""),
+            )
+            return {"agentic_search_context": str(res.get("context") or "")}
+        except Exception as e:
+            logger.error(f"Reply agentic search error: {e}")
+            return {"agentic_search_context": ""}
     
     def __load_catalog_context(self, state: State):
         """
@@ -518,6 +575,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
 
         tools.append(self.catalog_tools.get_catalog_tool_by_id(sender=sender))
         tools.append(self.wa_integration_tool.broadcast_to_admins(client_number=sender))
+        if sender:
+            tools.append(self.memory_store.make_user_memory_search_tool(sender=sender))
         return tools
 
     @staticmethod
@@ -752,6 +811,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         No writes to vector DB happen in this node.
         """
         rag_context = str(state.get("rag_context", "") or "").strip()
+        memory_context = str(state.get("memory_context", "") or "").strip()
+        agentic_search_context = str(state.get("agentic_search_context", "") or "").strip()
         catalog_context = str(state.get("catalog_context", "") or "").strip()
         custom_tool_context = str(state.get("custom_tool_context", "") or "").strip()
         summary = str(state.get("summary", "") or "").strip()
@@ -760,6 +821,16 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             rag_context
             if rag_context
             else "No relevant uploaded document context was found."
+        )
+        memory_context_block = (
+            memory_context
+            if memory_context
+            else "No relevant long-term conversation memory hits were found for this turn."
+        )
+        agentic_search_block = (
+            agentic_search_context
+            if agentic_search_context
+            else "No additional agentic search matches were needed for this turn."
         )
         custom_tool_context_block = (
             custom_tool_context
@@ -819,6 +890,10 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             f"{custom_tool_context_block}\n\n"
             "CURRENT DOCUMENT CONTEXT (RAG):\n"
             f"{document_context_block}\n\n"
+            "LONG-TERM CONVERSATION MEMORY (RAG):\n"
+            f"{memory_context_block}\n\n"
+            "AGENTIC SEARCH CONTEXT (EXACT MEMORY & KB MATCHES):\n"
+            f"{agentic_search_block}\n\n"
             "CONVERSATION SUMMARY (STALE UNLESS CONFIRMED ABOVE):\n"
             f"{summary_block}\n\n"
             "RECENT CONVERSATION HISTORY (NON-AUTHORITATIVE):\n"
@@ -1043,6 +1118,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         builder = StateGraph(State)
         builder.add_node("guardrail", self.__input_guardrail)
         builder.add_node("retrieve", self.__retrieve)
+        builder.add_node("retrieve_memory", self.__retrieve_memory)
+        builder.add_node("agentic_search", self.__agentic_search)
         builder.add_node("load_catalog_context", self.__load_catalog_context)
         builder.add_node("load_custom_tool_context", self.__load_custom_tool_context)
         builder.add_node("conversation", self.__conversation)
@@ -1052,7 +1129,9 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         
         builder.add_edge(START, "guardrail")
         builder.add_conditional_edges("guardrail", self.__route_after_guardrail)
-        builder.add_edge("retrieve", "load_catalog_context")
+        builder.add_edge("retrieve", "retrieve_memory")
+        builder.add_edge("retrieve_memory", "agentic_search")
+        builder.add_edge("agentic_search", "load_catalog_context")
         builder.add_edge("load_catalog_context", "load_custom_tool_context")
         builder.add_edge("load_custom_tool_context", "conversation")
         builder.add_conditional_edges("conversation", self.__route_after_conversation)
@@ -1073,6 +1152,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
                     "sender": sender,
                     "rag_query": message,
                     "rag_context": "",
+                    "memory_context": "",
+                    "agentic_search_context": "",
                     "catalog_message_sent": False,
                     "custom_tool_query": message,
                     "custom_tool_context": "",
@@ -1115,7 +1196,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         if group_id:
             send_to = group_id
         try:            
-            config = {"configurable": {"thread_id": group_id if group_id else number}}
+            thread_id = group_id if group_id else number
+            config = {"configurable": {"thread_id": thread_id}}
 
             if is_system:
                 self.react_graph.update_state(
@@ -1126,6 +1208,14 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
                         ]
                     }
                 )
+                try:
+                    self.memory_store.record_operator_message(
+                        thread_id=thread_id,
+                        user_number=number,
+                        operator_message=messages,
+                    )
+                except Exception as mem_err:
+                    logger.warning("Failed persisting operator message to memory: %s", mem_err)
                 return 
 
             input_messages = []
@@ -1145,9 +1235,11 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             input_messages.append(HumanMessage(content=f"Current user identifier: {number}, contact info: {contact_info.data.model_dump() if contact_info.data else 'N/A'} send at {self.time_tool.current_time()}. Message: {messages}"))
             result = await self.react_graph.ainvoke({
                 "messages": input_messages,
-                "sender": group_id if group_id else number,
+                "sender": thread_id,
                 "rag_query": messages,
                 "rag_context": "",
+                "memory_context": "",
+                "agentic_search_context": "",
                 "catalog_message_sent": False,
                 "custom_tool_query": messages,
                 "custom_tool_context": "",
@@ -1172,6 +1264,28 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             )
 
             logger.info(f"Detail contact information for {number}: {contact_info}")
+            try:
+                contact_name = ""
+                if getattr(contact_info, "data", None):
+                    contact_dump = contact_info.data.model_dump()
+                    contact_name = str(
+                        contact_dump.get("full_name")
+                        or contact_dump.get("FullName")
+                        or contact_dump.get("push_name")
+                        or contact_dump.get("PushName")
+                        or contact_dump.get("first_name")
+                        or contact_dump.get("FirstName")
+                        or ""
+                    ).strip()
+                self.memory_store.record_turn(
+                    thread_id=thread_id,
+                    user_number=number,
+                    user_message=messages,
+                    assistant_response=results_message,
+                    contact_name=contact_name,
+                )
+            except Exception as mem_err:
+                logger.warning("Failed persisting reply turn to conversation memory: %s", mem_err)
             self.wa_integration_tool.store_ai_message_to_inbox(results_message, number)
             message_to_send = results_message
             if self.__needs_whatsapp_formatting(results_message):

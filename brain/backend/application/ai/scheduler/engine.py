@@ -37,6 +37,7 @@ instead of killing the loop or the API.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -151,6 +152,19 @@ def _env_seconds_list(name: str, defaults: tuple[float, ...]) -> tuple[float, ..
 def _seconds_label(value: float) -> str:
     """Formats a seconds knob for logs ("20" for 20.0, "0.5" for 0.5)."""
     return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _supports_hitl_kwarg(func) -> bool:
+    """Returns True when ``func`` accepts a ``hitl`` keyword argument."""
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    if "hitl" in params:
+        return True
+    return any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
 
 
 class SchedulerEngine:
@@ -753,6 +767,8 @@ class SchedulerEngine:
             return False
 
         delays = (0.0, *self.delivery_retry_seconds)
+        send_fn = client.request_send_message
+        send_kwargs = {"hitl": False} if _supports_hitl_kwarg(send_fn) else {}
         for attempt_index, delay in enumerate(delays, start=1):
             if delay > 0:
                 try:
@@ -761,7 +777,7 @@ class SchedulerEngine:
                     logger.error("delivery backoff sleep failed: %s", exc)
             response = None
             try:
-                response = await asyncio.to_thread(client.request_send_message, number, message, number)
+                response = await asyncio.to_thread(send_fn, number, message, number, **send_kwargs)
             except Exception as exc:
                 logger.error("delivery attempt %s to %s raised: %s", attempt_index, number, exc)
             if response is not None and bool(getattr(response, "success", False)):

@@ -49,9 +49,11 @@ def _build_lifespan(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        import threading
         from backend.application.ai.scheduler.engine import SchedulerEngine
 
         engine = None
+        kb_worker = None
         try:
             engine = SchedulerEngine(
                 chat_agent=chat_agent_usecase,
@@ -61,9 +63,38 @@ def _build_lifespan(
             engine.start()
         except Exception as exc:
             logger.error("SchedulerEngine could not start; scheduling disabled: %s", exc)
+
+        # Ensure default Ollama embed model is auto-downloaded in the background
+        # and start the multi-provider KB backfill worker (both defensive/non-blocking).
+        try:
+            from backend.application.ingestion.kb_index import KBIndexWorker
+            from backend.application.ingestion.text_embedding import ensure_default_ollama_embed_model
+
+            kb_worker = KBIndexWorker.get_instance()
+            kb_worker.start()
+
+            def _startup_pull():
+                try:
+                    ensure_default_ollama_embed_model(blocking=False)
+                except Exception as pull_exc:
+                    logger.debug("Background Ollama embed auto-pull skipped: %s", pull_exc)
+
+            threading.Thread(
+                target=_startup_pull,
+                name="ollama-embed-startup-check",
+                daemon=True,
+            ).start()
+        except Exception as exc:
+            logger.debug("KB embed startup wiring skipped: %s", exc)
+
         try:
             yield
         finally:
+            if kb_worker is not None:
+                try:
+                    kb_worker.stop(timeout=1.0)
+                except Exception as exc:
+                    logger.debug("KBIndexWorker stop error: %s", exc)
             if engine is not None:
                 try:
                     await engine.stop()

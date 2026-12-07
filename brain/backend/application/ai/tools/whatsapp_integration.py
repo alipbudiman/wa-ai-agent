@@ -82,7 +82,13 @@ class WhatsAppIntegration:
     def _is_group_jid(self, identifier: str) -> bool:
         return (identifier or "").strip().lower().endswith("@g.us")
 
-    def request_send_message(self, number: str, message: str, sender: str | None = None) -> SendMessageResponse:
+    def request_send_message(
+        self,
+        number: str,
+        message: str,
+        sender: str | None = None,
+        hitl: bool = True,
+    ) -> SendMessageResponse:
         """send message to a whatsapp user"""
         
         number = (number or "").strip()
@@ -122,23 +128,27 @@ class WhatsAppIntegration:
         sender_key = self._identity_key(sender_identifier)
         target_key = self._identity_key(number)
 
-        # Determine if confirmation is needed.
-        # If the target is the same as the requester (sender), skip on-hold.
+        # Determine if confirmation (HITL on-hold) is needed.
+        # Skip on-hold when HITL is disabled (e.g. autonomous scheduled turns)
+        # or when the target is the same as the requester (sender).
         is_different_recipient = False
         if sender_key and target_key:
             is_different_recipient = (target_key != sender_key)
+        should_hold = bool(hitl) and is_different_recipient
 
         logger.debug(
-            "request_send_message sender=%s number=%s sender_key=%s target_key=%s is_different_recipient=%s",
+            "request_send_message sender=%s number=%s sender_key=%s target_key=%s is_different_recipient=%s hitl=%s should_hold=%s",
             sender,
             number,
             sender_key,
             target_key,
             is_different_recipient,
+            hitl,
+            should_hold,
         )
         
         try:
-            if is_different_recipient:
+            if should_hold:
                 collection = self.db.get_collection(self.tmp_msg_collection)
                 result = collection.find_one({"user": sender, "parameter": "send_message"})
                 if result is None:
@@ -156,6 +166,7 @@ class WhatsAppIntegration:
                         sender,
                         build_msg,
                         sender,
+                        hitl=False,
                     )
                     if not notification_result.success:
                         logger.warning(
@@ -207,10 +218,20 @@ class WhatsAppIntegration:
                 on_hold=False,
             )
     
-    def send_message(self, sender:str):
+    def send_message(self, sender: str, hitl: bool = True):
         """Send a message to a WhatsApp user and return a normalized success/failure response."""
         def _send(number: str, message: str) -> SendMessageResponse:
-            return self.request_send_message(number, message, sender)
+            return self.request_send_message(number, message, sender, hitl=hitl)
+
+        hitl_note = (
+            "Interpret tool response status carefully: status='on_hold' means message has NOT "
+            "been sent and still needs explicit user confirmation."
+            if hitl
+            else (
+                "Human-in-the-loop (HITL) on-hold confirmation is DISABLED for this execution "
+                "context (scheduled task); messages are sent directly without waiting for /send."
+            )
+        )
         
         return StructuredTool.from_function(
             func=_send,
@@ -224,8 +245,7 @@ class WhatsAppIntegration:
                 "If recipient is not numeric/JID and no confirmed number exists in context, use get_all_contacts first, "
                 "ask the user to confirm the matched contact, then pass the confirmed JID/ID/Number here. "
                 "For multi-turn chat, you may combine values from previous turns before calling. "
-                "Interpret tool response status carefully: status='on_hold' means message has NOT "
-                "been sent and still needs explicit user confirmation."
+                f"{hitl_note}"
             ),
             args_schema=SendMessageInput
         )
@@ -237,6 +257,7 @@ class WhatsAppIntegration:
         caption: str | None = None,
         sender: str | None = None,
         allow_url: bool = False,
+        hitl: bool = True,
     ) -> SendMessageResponse:
         """send file to a whatsapp user"""
         number = (number or "").strip()
@@ -309,14 +330,27 @@ class WhatsAppIntegration:
         sender_key = self._identity_key(sender_identifier)
         target_key = self._identity_key(number)
         
-        # Determine if confirmation is needed.
-        # If the target is the same as the requester (sender), skip on-hold.
+        # Determine if confirmation (HITL on-hold) is needed.
+        # Skip on-hold when HITL is disabled (e.g. autonomous scheduled turns)
+        # or when the target is the same as the requester (sender).
         is_different_recipient = False
         if sender_key and target_key:
             is_different_recipient = (target_key != sender_key)
+        should_hold = bool(hitl) and is_different_recipient
+
+        logger.debug(
+            "request_send_file sender=%s number=%s sender_key=%s target_key=%s is_different_recipient=%s hitl=%s should_hold=%s",
+            sender,
+            number,
+            sender_key,
+            target_key,
+            is_different_recipient,
+            hitl,
+            should_hold,
+        )
         
         try:
-            if is_different_recipient:
+            if should_hold:
                 collection = self.db.get_collection(self.tmp_msg_collection)
                 result = collection.find_one({"user": sender, "parameter": "send_file"})
                 if result is None:
@@ -334,6 +368,7 @@ class WhatsAppIntegration:
                         sender,
                         build_msg,
                         sender,
+                        hitl=False,
                     )
                     if not notification_result.success:
                         logger.warning(
@@ -376,10 +411,21 @@ class WhatsAppIntegration:
                 on_hold=False,
             )
     
-    def send_file(self, sender:str):
+    def send_file(self, sender: str, hitl: bool = True):
         """Send a file to a WhatsApp user and return a normalized success/failure response."""
         def _send(number: str, file_path: str, caption: str | None = None) -> SendMessageResponse:
-            return self.request_send_file(number, file_path, caption, sender)
+            return self.request_send_file(number, file_path, caption, sender, hitl=hitl)
+
+        hitl_note = (
+            "Interpret tool response status: status='on_hold' means file on hold status and waiting for user confirmation to send."
+            "On-hold status only applies when the recipient is different from the sender,"
+            "and needs explicit user confirmation via /file-send or /file-unsend."
+            if hitl
+            else (
+                "Human-in-the-loop (HITL) on-hold confirmation is DISABLED for this execution "
+                "context (scheduled task); files are sent directly without waiting for /file-send."
+            )
+        )
         
         return StructuredTool.from_function(
             func=_send,
@@ -394,9 +440,7 @@ class WhatsAppIntegration:
                 "If the recipient is missing, ask for it first. Do not pass name-only aliases as recipient. "
                 "If recipient is not numeric/JID and no confirmed number exists in context, use get_all_contacts first, "
                 "ask the user to confirm the matched contact, then pass the confirmed JID/ID/Number here. "
-                "Interpret tool response status: status='on_hold' means file on hold status and waiting for user confirmation to send."
-                "On-hold status only applies when the recipient is different from the sender,"
-                "and needs explicit user confirmation via /file-send or /file-unsend."
+                f"{hitl_note}"
             ),
             args_schema=SendFileInput
         )
@@ -604,6 +648,7 @@ class WhatsAppIntegration:
                 admin_number,
                 message=f"Escalation request from {client_number}:\n\n{message}",
                 sender=admin_number,
+                hitl=False,
             )
             if not notification_result.success:
                 failed_admins.append(admin_number)

@@ -362,6 +362,10 @@ def create_vector_store_router(usecase: DocumentLoader | None = None) -> APIRout
     def get_supported_document_type() -> SupportedDocumentType:
         return DocumentLoader.supported_document_type()
 
+    @router.get("/embed-status")
+    def get_embed_status(agent: str | None = None) -> dict:
+        return get_agent_loader(agent).get_embed_readiness(force=True)
+
     @router.get("/documents", response_model=DocumentListResponse)
     def list_documents(agent: str | None = None) -> DocumentListResponse:
         return get_agent_loader(agent).get_list_saved_docs()

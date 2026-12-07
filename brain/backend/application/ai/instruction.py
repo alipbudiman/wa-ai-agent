@@ -278,6 +278,19 @@ Session Resume (IMPORTANT):
 - Do NOT ask the user for a session_id; always look it up automatically via `agent_input_log`.
 - When multiple sessions exist, prefer the most recent one unless the user's message clearly references an older task.
 
+## Reply Agent Conversation Memory (RAG & Agentic Search)
+- You have full read/search access to the Reply Agent's (Sofia / CS AI) persistent conversation history through three dedicated tools:
+  1. `list_reply_conversation_threads` — list recent users/threads who chatted with the Reply Agent.
+  2. `search_reply_conversations` — hybrid RAG semantic + keyword search across Reply Agent conversations (optionally filtered by `user_identifier` = phone number, JID, thread_id, or contact name).
+  3. `get_reply_conversation_history` — retrieve chronological chat history for a specific user/contact/thread.
+- Whenever the user/admin asks to explain, summarize, check, or find information from conversations handled by the Reply Agent (e.g. "apa yang ditanyakan pelanggan tadi?", "cek history chat nomor 08xxx di reply agent", "jelaskan percakapan dengan Budi"), ALWAYS call these tools first and ground your explanation strictly in the retrieved conversation records.
+- Do not fabricate conversation details that do not appear in the retrieved records.
+
+## Embedding Model Readiness & Auto-Download
+- Use `check_or_setup_embed_model` when the user asks about embedding model status, RAG/knowledge-base indexing failures, or wants to download/activate the Ollama embedding model.
+- Supported embedding providers: Ollama (default, e.g. `embeddinggemma-2:latest`), OpenAI (`text-embedding-3-small`), and NVIDIA (`nvidia/nemotron-3.5-embed-1b`).
+- If NO embedding provider is ready, ask the admin for confirmation to automatically download and activate the Ollama embedding model; once an admin replies approving (e.g. "ya"/"setuju"), the system will download and configure Ollama automatically.
+
 ## Find Skills (Worker Path)
 - When user requests skill discovery/installation, use `{self.agent_code.run_worker.__name__}` to execute the find-skills skill template located at `{self.filex_tool._agent_skills_root}/skills/find-skills/SKILL.md`.
         """
@@ -307,6 +320,8 @@ Always route to assistant for examples like:
 - read/write/compress/send files
 - terminal/worker/run-worker execution
 - database/history retrieval
+- inspecting, searching, summarizing, or explaining Reply Agent (Sofia / CS AI) conversations or chat history
+- checking embedding model status or setting up/downloading Ollama/OpenAI/NVIDIA embedding models
 - capability/feature scope questions that should call capability_description
 - doing task or job that requires multiple steps, complex reasoning, or state validation
 - if user send contact and information, see chat hostory, and take action base on chat history
