@@ -241,7 +241,10 @@ func (h *Agents) shouldTranscribeAudio(v *events.Message) bool {
 }
 
 func (h *Agents) requestBrainAudioTranscription(filePath string) (string, error) {
-	brainURL := strings.TrimRight(strings.TrimSpace(os.Getenv("BRAIN_API_URL")), "/")
+	brainURL := strings.TrimRight(strings.TrimSpace(os.Getenv("BRAIN_API_BASE_URL")), "/")
+	if brainURL == "" {
+		brainURL = strings.TrimRight(strings.TrimSpace(os.Getenv("BRAIN_API_URL")), "/")
+	}
 	if brainURL == "" {
 		brainURL = "http://127.0.0.1:8000"
 	}

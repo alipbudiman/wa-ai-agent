@@ -32,7 +32,7 @@ from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
 
 from backend.infrastructure.database.database import MongoDB
-from config.config import BASE_DIR
+from config.config import BASE_DIR, Config
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -243,9 +243,27 @@ class GroupGamesEngine:
     MINESWEEPER_COL = "minesweeper_sessions"
 
     def __init__(self, wa_integration=None):
+        self.config = Config()
         self.db = MongoDB()
         self.wa_integration = wa_integration
-        self.go_base_url = (os.getenv("GO_API_BASE_URL") or "http://127.0.0.1:8080").rstrip("/")
+        self.go_base_url = self._resolve_go_base_url()
+
+    def _resolve_go_base_url(self) -> str:
+        explicit = (os.getenv("GO_API_BASE_URL") or "").strip().rstrip("/")
+        if explicit:
+            return explicit
+        env_host = (os.getenv("GIN_SERVER_HOST") or "").strip()
+        env_port = (os.getenv("GIN_SERVER_PORT") or "").strip()
+        if env_host:
+            port = env_port or "8001"
+            return f"http://{env_host}:{port}"
+        try:
+            gin_cfg = self.config.get_gin_server_config()
+            host = (gin_cfg.host or "").strip() or "127.0.0.1"
+            port = str(gin_cfg.port or "8001").strip()
+            return f"http://{host}:{port}"
+        except Exception:
+            return "http://127.0.0.1:8001"
 
     # --- Helpers ---
 

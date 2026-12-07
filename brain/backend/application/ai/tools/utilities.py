@@ -145,17 +145,43 @@ class UtilityTools:
 
             if operation == "docx_to_pdf":
                 src = resolved[0]
-                proc = subprocess.run(
-                    ["libreoffice", "--headless", "--convert-to", "pdf", "--outdir", str(out_dir), str(src)],
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
-                )
                 pdf_out = out_dir / (src.stem + ".pdf")
-                if proc.returncode == 0 and pdf_out.is_file():
+                if shutil.which("libreoffice"):
+                    proc = subprocess.run(
+                        ["libreoffice", "--headless", "--convert-to", "pdf", "--outdir", str(out_dir), str(src)],
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                    )
+                    if proc.returncode == 0 and pdf_out.is_file():
+                        rel = str(pdf_out.relative_to(Path(BASE_DIR).resolve())).replace("\\", "/")
+                        return {"success": True, "file_path": rel, "engine": "libreoffice"}
+                # Pure-Python fallback via python-docx + reportlab (works inside slim Docker images)
+                try:
+                    import docx  # type: ignore
+                    from reportlab.lib.pagesizes import A4  # type: ignore
+                    from reportlab.lib.styles import getSampleStyleSheet  # type: ignore
+                    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer  # type: ignore
+                    from xml.sax.saxutils import escape as xml_escape
+
+                    document = docx.Document(str(src))
+                    styles = getSampleStyleSheet()
+                    story = []
+                    for para in document.paragraphs:
+                        txt = (para.text or "").strip()
+                        if not txt:
+                            story.append(Spacer(1, 8))
+                            continue
+                        style = styles["Heading2"] if (para.style and "Heading" in str(para.style.name)) else styles["Normal"]
+                        story.append(Paragraph(xml_escape(txt), style))
+                        story.append(Spacer(1, 6))
+                    if not story:
+                        story.append(Paragraph("(Empty document)", styles["Normal"]))
+                    SimpleDocTemplate(str(pdf_out), pagesize=A4).build(story)
                     rel = str(pdf_out.relative_to(Path(BASE_DIR).resolve())).replace("\\", "/")
-                    return {"success": True, "file_path": rel}
-                return {"success": False, "message": f"LibreOffice DOCX->PDF failed: {proc.stderr or proc.stdout}"}
+                    return {"success": True, "file_path": rel, "engine": "python-docx+reportlab"}
+                except Exception as exc:
+                    return {"success": False, "message": f"DOCX->PDF failed (LibreOffice unavailable & fallback error): {exc}"}
 
             if operation == "images_to_pdf":
                 try:

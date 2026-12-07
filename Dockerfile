@@ -68,7 +68,7 @@ ENV DISABLE_TELEMETRY=1 \
 WORKDIR /app
 
 # Symlink global skills dir to volume-backed path so skills persist across restarts
-RUN mkdir -p /app/.agents /app/data /app/uploads/documents \
+RUN mkdir -p /app/.agents /app/data /app/uploads/documents /app/playground \
     && ln -sf /app/.agents /root/.agents \
     && npx --yes skills add https://github.com/vercel-labs/skills --skill find-skills -g -a universal -y \
     && npx --yes skills add https://github.com/juliusbrussee/caveman --skill caveman -g -a universal -y \
@@ -88,6 +88,8 @@ RUN test -x /usr/local/bin/wa-ai-agent \
     && test -f /app/skills/COMMAND_LISTS.md \
     && test -f /app/skills/CAPABILITY.md \
     && test -d /app/internal/presentation/templates \
+    && test -f /app/internal/presentation/templates/botconfig.gohtml \
+    && test -f /app/internal/presentation/templates/management.gohtml \
     && test -d /app/assets
 
 EXPOSE 8001

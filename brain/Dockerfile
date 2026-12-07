@@ -37,6 +37,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gnupg \
     git \
     tmux \
+    ffmpeg \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    tesseract-ocr-ind \
+    fonts-dejavu-core \
     ca-certificates \
     apt-transport-https \
     && mkdir -p --mode=0755 /usr/share/keyrings /etc/apt/keyrings \
@@ -72,11 +77,13 @@ COPY skills /app/skills
 COPY AGENTS.md /app/AGENTS.md
 COPY brain /app/brain
 
-# Build-time guard: fail early if core Python imports or required runtime docs are missing
+# Build-time guard: fail early if core Python imports, media binaries, or required runtime docs are missing
 RUN test -f /app/brain/app.py \
     && test -f /app/skills/CAPABILITY.md \
     && test -f /app/skills/COMMAND_LISTS.md \
-    && /opt/venv/bin/python -c "import fastapi, uvicorn, langgraph, pymongo"
+    && command -v ffmpeg > /dev/null \
+    && command -v tesseract > /dev/null \
+    && /opt/venv/bin/python -c "import fastapi, uvicorn, langgraph, pymongo, PIL, qrcode, pytesseract, faster_whisper"
 
 EXPOSE 8000
 

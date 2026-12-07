@@ -59,7 +59,7 @@ services:
       context: .
       dockerfile: brain/Dockerfile
     container_name: wa-agent-brain
-    command: ["sh", "-c", "mkdir -p /app/playground/runSubagent && exec uvicorn app:app --host 0.0.0.0 --port 8000"]
+    command: ["sh", "-c", "mkdir -p /app/playground/runSubagent /app/playground/incoming /app/playground/games /app/playground/media_library /app/playground/qr /app/playground/converted /app/playground/repos && exec uvicorn app:app --host 0.0.0.0 --port 8000"]
     restart: unless-stopped
     env_file:
       - path: .env
