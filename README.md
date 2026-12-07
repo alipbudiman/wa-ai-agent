@@ -75,14 +75,19 @@ Example `.env` configuration:
 ADMIN_SECRET_KEY=change_me_to_a_strong_secret
 # MONGODB_URI=mongodb+srv://...  # Leave commented to use bundled Docker MongoDB (mongodb://mongo:27017)
 MONGODB_DB_NAME=wa_ai_agent_db
+REDIS_PASSWORD=change_me_redis_password
 APP_MODE=release
 
-# Optional: override host ports if any default port is already in use on your VPS
+# Optional: override host ports or bind addresses if needed on your VPS
+# Internal services (mongo, redis, redisinsight, ollama, brain) default to 127.0.0.1
+# WA_AGENT_HOST_BIND=0.0.0.0
 # WA_AGENT_HOST_PORT=8001
 # BRAIN_HOST_PORT=8002
 ```
 
 > **Pro Tip:** If you want to use **MongoDB Atlas Cloud**, simply set your connection string in the `MONGODB_URI` variable inside `.env`. Docker will automatically prioritize your cloud database over the local container.
+>
+> **VPS Security Note:** By default, Docker Compose binds `mongo` (`27017`), `redis` (`6379`), `redisinsight` (`5540`), `ollama` (`11434`), and `brain` (`8000`) to `127.0.0.1` so Docker port publishing does not bypass host firewalls (such as UFW) and expose internal services to the public internet. Always set a strong `REDIS_PASSWORD` in `.env` on VPS deployments. Use an SSH tunnel (`ssh -L 5540:127.0.0.1:5540 user@vps`) if you need remote access to internal tools like RedisInsight.
 
 ### 2. Start Core Data Services (MongoDB + Redis)
 ```bash
@@ -167,6 +172,16 @@ docker compose down
 ## 🛟 Troubleshooting & Notes
 
 - **"401 Unauthorized" from Brain Logs:** Re-run the `ollama signin` sequence inside the `ollama` container.
+- **`wa-agent-redis` is `unhealthy` (`Health check exceeded timeout`) and `brain` / `wa-agent` stay `Created`:**
+  This happens if Redis is blocked by a runaway script or corrupted/abused AOF state (for example if port `6379` was previously exposed without `REDIS_PASSWORD`). To recover cleanly without deleting WhatsApp sessions or MongoDB data:
+  1. Ensure `REDIS_PASSWORD` is set in `.env` and internal binds remain `127.0.0.1`.
+  2. Recreate Redis and wipe only the Redis volume:
+     ```bash
+     docker compose stop redis brain wa-agent redisinsight
+     docker compose rm -f redis
+     docker volume rm wa-ai-agent_redis_data
+     docker compose up -d --build
+     ```
 - **Service "ollama" is not running:** Run the following recovery sequence:
   ```bash
   docker compose up -d ollama

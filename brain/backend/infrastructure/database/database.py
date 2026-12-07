@@ -258,10 +258,16 @@ class RedisDB:
     _instance: redis.Redis = None
     REDIS_HOST = os.getenv('REDIS_HOST', 'localhost')
     REDIS_PORT = int(os.getenv('REDIS_PORT', 6379))
+    REDIS_PASSWORD = os.getenv('REDIS_PASSWORD') or None
     REDIS_TTL = int(os.getenv('REDIS_TTL', (3600 * 24) * 30))  # Default 30 hari
     
     @classmethod
     def get_client(cls) -> redis.Redis:
         if cls._instance is None:
-            cls._instance = redis.Redis(host=cls.REDIS_HOST, port=cls.REDIS_PORT, db=0)
+            cls._instance = redis.Redis(
+                host=cls.REDIS_HOST,
+                port=cls.REDIS_PORT,
+                password=cls.REDIS_PASSWORD,
+                db=0,
+            )
         return cls._instance

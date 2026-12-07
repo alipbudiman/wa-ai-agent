@@ -5,7 +5,7 @@ services:
     hostname: mongo
     restart: unless-stopped
     ports:
-      - "${MONGO_HOST_PORT:-27017}:27017"
+      - "${MONGO_HOST_BIND:-127.0.0.1}:${MONGO_HOST_PORT:-27017}:27017"
     volumes:
       - atlas_data:/data/db
 
@@ -14,12 +14,17 @@ services:
     container_name: wa-agent-redis
     restart: unless-stopped
     ports:
-      - "${REDIS_HOST_PORT:-6379}:6379"
-    command: ["redis-server", "--appendonly", "yes"]
+      - "${REDIS_HOST_BIND:-127.0.0.1}:${REDIS_HOST_PORT:-6379}:6379"
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"; else exec redis-server --appendonly yes; fi'
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping; else redis-cli ping; fi"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -29,11 +34,11 @@ services:
     container_name: wa-agent-redisinsight
     restart: unless-stopped
     ports:
-      - "${REDISINSIGHT_HOST_PORT:-5540}:5540"
+      - "${REDISINSIGHT_HOST_BIND:-127.0.0.1}:${REDISINSIGHT_HOST_PORT:-5540}:5540"
     environment:
       - RI_REDIS_HOST=redis
       - RI_REDIS_PORT=6379
-      - RI_REDIS_PASSWORD=
+      - RI_REDIS_PASSWORD=${REDIS_PASSWORD:-}
     volumes:
       - redisinsight_data:/data
     depends_on:
@@ -45,7 +50,7 @@ services:
     container_name: wa-agent-ollama
     restart: unless-stopped
     ports:
-      - "${OLLAMA_HOST_PORT:-11434}:11434"
+      - "${OLLAMA_HOST_BIND:-127.0.0.1}:${OLLAMA_HOST_PORT:-11434}:11434"
     volumes:
       - ollama_data:/root/.ollama
 
@@ -64,6 +69,7 @@ services:
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_TTL=2592000
       - ANTHROPIC_BASE_URL=http://ollama:11434
       - OLLAMA_BASE_URL=http://ollama:11434
@@ -79,7 +85,7 @@ services:
       ollama:
         condition: service_started
     ports:
-      - "${BRAIN_HOST_PORT:-8000}:8000"
+      - "${BRAIN_HOST_BIND:-127.0.0.1}:${BRAIN_HOST_PORT:-8000}:8000"
     volumes:
       - agents_data:/app/.agents
       - claude_data:/app/.claude
@@ -113,7 +119,7 @@ services:
       ollama:
         condition: service_started
     ports:
-      - "${WA_AGENT_HOST_PORT:-8001}:8001"
+      - "${WA_AGENT_HOST_BIND:-0.0.0.0}:${WA_AGENT_HOST_PORT:-8001}:8001"
     volumes:
       - agents_data:/app/.agents
       - claude_data:/app/.claude
