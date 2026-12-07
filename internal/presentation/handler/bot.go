@@ -48,6 +48,14 @@ func EventTrace(cfg *config.Config, waclient ports.WhatsAppClient, messageHandle
 
 				messageHandler.HandleMessageEvent(msg)
 			}(v)
+		case *events.GroupInfo:
+			if gh, ok := messageHandler.(ports.GroupEventHandler); ok {
+				go gh.HandleGroupInfoEvent(v)
+			}
+		case *events.JoinedGroup:
+			if gh, ok := messageHandler.(ports.GroupEventHandler); ok {
+				go gh.HandleJoinedGroupEvent(v)
+			}
 		default:
 			if cfg.GinServer.AppMod == gin.DebugMode {
 				pkg.StructPrettyPrint(v, pkg.IoColorYellow)

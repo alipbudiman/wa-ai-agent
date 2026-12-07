@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alipbudiman/wa-ai-agent.git/internal/config"
+	cfg_struct "github.com/alipbudiman/wa-ai-agent.git/internal/config/struct"
 	ports "github.com/alipbudiman/wa-ai-agent.git/internal/domain"
 	ai_providers_api "github.com/alipbudiman/wa-ai-agent.git/internal/infrastructure/ai/api"
 	"github.com/alipbudiman/wa-ai-agent.git/pkg"
@@ -124,6 +125,22 @@ func (h *Agents) CommandHandler(v *events.Message, text string) bool {
 }
 
 func (h *Agents) ChatHandler(v *events.Message, text string) {
+	behaviorCfg := cfg_struct.GetBotBehaviorConfig()
+	chatID := v.Info.Chat.String()
+	senderRaw := v.Info.Sender.ToNonAD().String()
+
+	// Send typing presence indicator (best-effort) so user sees live progress.
+	if h.waclient != nil {
+		_ = h.waclient.SendChatPresence(context.Background(), chatID, true)
+		defer func() {
+			_ = h.waclient.SendChatPresence(context.Background(), chatID, false)
+		}()
+
+		if behaviorCfg.ProcessNotificationMode == cfg_struct.ProcessNotifReaction && v.Info.ID != "" {
+			_, _ = h.waclient.SendReaction(context.Background(), chatID, senderRaw, string(v.Info.ID), "⏳", v.Info.IsFromMe)
+		}
+	}
+
 	// resolveSender maps LID-space senders to their phone-number JID when
 	// known (Info.SenderAlt). The brain's per-user features (admin
 	// allowlists, thread ids, delivery targets) are keyed by phone number,
@@ -142,7 +159,10 @@ func (h *Agents) ChatHandler(v *events.Message, text string) {
 		h.resolveSender(v),
 	)
 	if err != nil {
-		if err := h.waclient.SendText(context.Background(), v.Info.Chat.String(), &waE2E.Message{
+		if behaviorCfg.ProcessNotificationMode == cfg_struct.ProcessNotifReaction && v.Info.ID != "" {
+			_, _ = h.waclient.SendReaction(context.Background(), chatID, senderRaw, string(v.Info.ID), "❌", v.Info.IsFromMe)
+		}
+		if err := h.waclient.SendText(context.Background(), chatID, &waE2E.Message{
 			Conversation: proto.String(fmt.Sprintf("🤖_Sorry, I encountered an error while processing your request._\nError Details: %s", err.Error())),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
@@ -152,20 +172,24 @@ func (h *Agents) ChatHandler(v *events.Message, text string) {
 	}
 
 	if replyStatus == ai_providers_api.SUCCESS {
-		if err := h.waclient.SendText(context.Background(), v.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("%s\n%s", waitingMessage, h.langSmithMessage())),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-			return
+		switch behaviorCfg.ProcessNotificationMode {
+		case cfg_struct.ProcessNotifReaction:
+			if v.Info.ID != "" {
+				_, _ = h.waclient.SendReaction(context.Background(), chatID, senderRaw, string(v.Info.ID), "✅", v.Info.IsFromMe)
+			}
+		case cfg_struct.ProcessNotifOff:
+			// Silent mode: no extra waiting message or reaction.
+		default:
+			if err := h.waclient.SendText(context.Background(), chatID, &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("%s\n%s", waitingMessage, h.langSmithMessage())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+				return
+			}
 		}
-		// not used because quote message only available for phone device
-		// if err := h.waclient.SendQuoteMessage(context.Background(), v.Info.Chat.String(), h.langSmithMessage(), waitingMessage); err != nil {
-		// 	log.Printf("failed to send reply message: %v", err)
-		// 	return
-		// }
 	}
 
-	log.Printf("success process message to ai from %s", v.Info.Chat.String())
+	log.Printf("success process message to ai from %s", chatID)
 }
 
 func (h *Agents) wrapNoAccessHandler(v *events.Message, content InboxContent) bool {
@@ -373,6 +397,26 @@ func (h *Agents) HandleMessageEvent(v *events.Message) {
 		if !h.handleMessageEventGuard() {
 			return
 		}
+		rawText, _ := h.handleMessage(v)
+		if h.TrackAntiUnsendMessage(v, rawText) {
+			return
+		}
+		if h.HandlePollUpdateMessage(v) {
+			return
+		}
+		if rawText != "" && h.handleNaturalPollApproval(v, rawText) {
+			return
+		}
+		if contacts := h.procContactsArrayMessage(v); len(contacts) > 0 {
+			formatted := contactCardsArrayStringFormat(contacts)
+			if !h.wrapNoAccessHandler(v, InboxContent{
+				Message: formatted,
+			}) {
+				h.ChatHandler(v, formatted)
+				log.Printf("processed contacts array (%d) from %s", len(contacts), v.Info.Chat.String())
+			}
+			return
+		}
 		if contact_info := h.procContactMessage(v); contact_info != nil {
 			if !h.wrapNoAccessHandler(v, InboxContent{
 				ContactInfo: *contact_info,
@@ -383,9 +427,17 @@ func (h *Agents) HandleMessageEvent(v *events.Message) {
 			return
 		}
 
+		if h.handleIncomingMediaEvent(v) {
+			return
+		}
+
 		if text, err := h.handleMessage(v); err == nil {
 			if err != nil {
 				log.Printf("error handling message event: %v", err)
+			}
+			if h.enforceGroupModeration(v, text) {
+				log.Printf("group moderation blocked/revoked message %s in %s", v.Info.ID, v.Info.Chat.String())
+				return
 			}
 			if !h.wrapNoAccessHandler(v, InboxContent{
 				Message: text,

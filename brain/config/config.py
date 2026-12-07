@@ -42,6 +42,25 @@ class CloudflareR2Config(BaseModel):
     bucket_name: str = ""
     public_url: str = ""
 
+
+class BotBehaviorConfig(BaseModel):
+    config_name: str = "bot_behavior_config"
+    process_notification_mode: str = "message"  # message | reaction | off
+    ai_reaction_enabled: bool = False
+    ai_reaction_provider: str = "default"
+    ai_reaction_model: str = "default"
+    ai_reaction_scope: str = "both"  # both | input_only | output_only
+    sticker_feature_enabled: bool = False
+    gif_feature_enabled: bool = False
+    view_once_feature_enabled: bool = False
+    stt_mode: str = "local"  # local | api
+    ocr_vision_mode: str = "local"  # local | api
+    anti_unsend_media_ttl_days: int = 7
+    group_memory_ttl_days: int = 30
+    poll_default_timeout_minutes: int = 5
+    default_group_member_hitl: str = "manual"  # manual | auto
+    default_group_settings_hitl: str = "manual"  # manual | auto
+
 class Config(AIModelConfigManager):
     def __init__(self):
         super().__init__()
@@ -55,6 +74,7 @@ class Config(AIModelConfigManager):
         self.get_langsmith_config()
         self.get_gin_server_config()
         self.get_cloudflare_r2_config()
+        self.get_bot_behavior_config()
     
     def get_provider_config(self):
         """Fetch provider configuration from MongoDB, with fallback to default if not present. The providers field is a comma-separated string of enabled providers."""
@@ -154,6 +174,36 @@ class Config(AIModelConfigManager):
             bucket_name=(str(config.get("bucket_name", "")).strip() or env_bucket_name),
             public_url=(str(config.get("public_url", "")).strip() or env_public_url),
         )
+
+    def get_bot_behavior_config(self) -> BotBehaviorConfig:
+        """Fetch bot behavior & feature configuration from MongoDB (shared with Go Dashboard #12)."""
+        default_cfg = BotBehaviorConfig()
+        try:
+            doc = self.collection.find_one({"config_name": "bot_behavior_config"})
+            if doc is None:
+                self.collection.insert_one(default_cfg.model_dump())
+                return default_cfg
+            merged = default_cfg.model_dump()
+            for key in merged:
+                if key in doc and doc[key] is not None:
+                    merged[key] = doc[key]
+            return BotBehaviorConfig(**merged)
+        except Exception:
+            return default_cfg
+
+    def update_bot_behavior_config(self, updates: dict) -> BotBehaviorConfig:
+        """Update fields on bot_behavior_config in MongoDB."""
+        current = self.get_bot_behavior_config().model_dump()
+        for k, v in (updates or {}).items():
+            if k in current and k != "config_name":
+                current[k] = v
+        validated = BotBehaviorConfig(**current)
+        self.collection.update_one(
+            {"config_name": "bot_behavior_config"},
+            {"$set": validated.model_dump()},
+            upsert=True,
+        )
+        return validated
     
 
     # Other configurations can be added here as needed

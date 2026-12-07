@@ -64,6 +64,51 @@ type CommandCollection struct {
 	GinServerConfig          CommandInfo
 	ShowAllContacts          CommandInfo
 	ShowAgentScore           CommandInfo
+	BotNotifConfig           CommandInfo
+	StickerModeConfig        CommandInfo
+	GifModeConfig            CommandInfo
+	ViewOnceModeConfig       CommandInfo
+	STTModeConfig            CommandInfo
+	OCRModeConfig            CommandInfo
+	GetProfilePict           CommandInfo
+	CheckWhatsAppNumber      CommandInfo
+	GetUserDetail            CommandInfo
+	ListGroupsCmd            CommandInfo
+	GroupInfoCmd             CommandInfo
+	LeaveGroupCmd            CommandInfo
+	KickMemberCmd            CommandInfo
+	AddMemberCmd             CommandInfo
+	PromoteMemberCmd         CommandInfo
+	DemoteMemberCmd          CommandInfo
+	GroupNameCmd             CommandInfo
+	GroupTopicCmd            CommandInfo
+	GroupAnnounceCmd         CommandInfo
+	GroupLockCmd             CommandInfo
+	GroupLinkCmd             CommandInfo
+	JoinLinkCmd              CommandInfo
+	AntiLinkCmd              CommandInfo
+	TimeoutMemberCmd         CommandInfo
+	UntimeoutMemberCmd       CommandInfo
+	TagAllCmd                CommandInfo
+	BlockContactCmd          CommandInfo
+	UnblockContactCmd        CommandInfo
+	MuteChatCmd              CommandInfo
+	GroupHITLCmd             CommandInfo
+	GroupMemoryConfigCmd     CommandInfo
+	GroupEventsListCmd       CommandInfo
+	AntiUnsendConfigCmd      CommandInfo
+	RevokedLogCmd            CommandInfo
+	PollCmd                  CommandInfo
+	GrillUsCmd               CommandInfo
+	ApprovePollCmd           CommandInfo
+	VetoPollCmd              CommandInfo
+	JodohGameCmd             CommandInfo
+	SayaMiripGameCmd         CommandInfo
+	DiaMiripGameCmd          CommandInfo
+	TebakGambarGameCmd       CommandInfo
+	GachaCardGameCmd         CommandInfo
+	MyGachaGameCmd           CommandInfo
+	MinesweeperGameCmd       CommandInfo
 }
 
 type CommandAction func(*Agents, CommandArgs)

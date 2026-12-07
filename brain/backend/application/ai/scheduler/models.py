@@ -204,6 +204,10 @@ class ScheduledTask(_UTCDateTimeModel):
         default=None,
         description="Optional WhatsApp delivery target (e.g. group JID when created from a group; defaults to created_by when omitted).",
     )
+    is_self_reminder: bool = Field(
+        default=False,
+        description="When True, delivers plain reminder text directly to the requester's chat without running AI tools (safe for regular users).",
+    )
     created_at_utc: datetime = Field(default_factory=_utcnow, description="Creation instant (aware UTC).")
     updated_at_utc: datetime = Field(default_factory=_utcnow, description="Last update instant (aware UTC).")
     enabled: bool = Field(default=True, description="False once a once-task fired or the task is disabled.")

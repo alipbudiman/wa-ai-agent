@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/alipbudiman/wa-ai-agent.git/internal/config"
+	cfg_struct "github.com/alipbudiman/wa-ai-agent.git/internal/config/struct"
 	ports "github.com/alipbudiman/wa-ai-agent.git/internal/domain"
 	"github.com/alipbudiman/wa-ai-agent.git/internal/presentation/handler"
 	"github.com/gin-gonic/gin"
@@ -103,13 +104,33 @@ func sendMessageHandler(waClient ports.WhatsAppClient, manager ports.Manager) gi
 			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		err := handler.SendMessage(waClient, manager, req.Number, req.Message, req.Store)
+		var richLink *ports.RichLinkPreview
+		if req.RichLink != nil {
+			richLink = &ports.RichLinkPreview{
+				Title:         req.RichLink.Title,
+				Body:          req.RichLink.Body,
+				MediaURL:      req.RichLink.MediaURL,
+				SourceURL:     req.RichLink.SourceURL,
+				ThumbnailPath: req.RichLink.ThumbnailPath,
+			}
+		}
+		msgID, err := handler.SendMessageWithOptions(waClient, manager, ports.SendMessageOptions{
+			To:                 req.Number,
+			Message:            req.Message,
+			ReplyToMessageID:   req.ReplyToMessageID,
+			ReplyToParticipant: req.ReplyToParticipant,
+			QuotedText:         req.QuotedText,
+			Mentions:           req.Mentions,
+			IsForwarded:        req.IsForwarded,
+			ForwardingScore:    req.ForwardingScore,
+			RichLink:           richLink,
+		}, req.Store)
 		if err != nil {
 			ErrorHTTPResp(c, http.StatusInternalServerError, "failed to send message")
 			return
 		}
 
-		SuccessHTTPResp(c, http.StatusOK, "message sent successfully", nil)
+		SuccessHTTPResp(c, http.StatusOK, "message sent successfully", gin.H{"message_id": msgID})
 	}
 }
 
@@ -143,12 +164,24 @@ func sendFileHandler(waClient ports.WhatsAppClient, manager ports.Manager) gin.H
 			req.FilePath = filePath
 		}
 
-		err := handler.SendFile(waClient, manager, req.Number, req.FilePath, req.Caption)
+		msgID, err := handler.SendFileWithOptions(waClient, manager, ports.SendFileOptions{
+			To:                 req.Number,
+			FilePath:           req.FilePath,
+			Caption:            req.Caption,
+			Mode:               req.Mode,
+			ViewOnce:           req.ViewOnce,
+			IsAnimated:         req.IsAnimated,
+			AudioSeconds:       req.AudioSeconds,
+			ReplyToMessageID:   req.ReplyToMessageID,
+			ReplyToParticipant: req.ReplyToParticipant,
+			QuotedText:         req.QuotedText,
+			Mentions:           req.Mentions,
+		})
 		if err != nil {
 			ErrorHTTPResp(c, http.StatusInternalServerError, "failed to send file")
 			return
 		}
-		SuccessHTTPResp(c, http.StatusOK, "file sent successfully", nil)
+		SuccessHTTPResp(c, http.StatusOK, "file sent successfully", gin.H{"message_id": msgID})
 	}
 }
 
@@ -324,18 +357,166 @@ func injectAIConversationHandler(waClient ports.WhatsAppClient, chatCompleter po
 	}
 }
 
+func reactMessageHandler(waClient ports.WhatsAppClient) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req ReactMessageRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		msgID, err := handler.SendReaction(waClient, req.ChatJID, req.SenderJID, req.MessageID, req.Emoji, req.FromMe)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to send reaction: %v", err))
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "reaction sent successfully", gin.H{"message_id": msgID})
+	}
+}
+
+func editMessageHandler(waClient ports.WhatsAppClient) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req EditMessageRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		msgID, err := handler.EditMessage(waClient, req.ChatJID, req.MessageID, req.NewText)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to edit message: %v", err))
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "message edited successfully", gin.H{"message_id": msgID})
+	}
+}
+
+func revokeMessageHandler(waClient ports.WhatsAppClient) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req RevokeMessageRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		msgID, err := handler.RevokeMessage(waClient, req.ChatJID, req.SenderJID, req.MessageID)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to revoke message: %v", err))
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "message revoked successfully", gin.H{"message_id": msgID})
+	}
+}
+
+func chatPresenceHandler(waClient ports.WhatsAppClient) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req ChatPresenceRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if err := handler.SendChatPresence(waClient, req.ChatJID, req.Composing); err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to update chat presence: %v", err))
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "chat presence updated", nil)
+	}
+}
+
+func checkNumbersHandler(waClient ports.WhatsAppClient) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req CheckNumbersRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		results, err := handler.CheckWhatsAppNumbers(waClient, req.Numbers)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to check numbers: %v", err))
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "numbers checked", results)
+	}
+}
+
+func profilePictureHandler(waClient ports.WhatsAppClient) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		number, err := url.PathUnescape(c.Param("number"))
+		if err != nil || strings.TrimSpace(number) == "" {
+			ErrorHTTPResp(c, http.StatusBadRequest, "invalid number or jid parameter")
+			return
+		}
+		preview := strings.EqualFold(c.DefaultQuery("preview", "false"), "true")
+		pic, err := handler.GetProfilePicture(waClient, number, preview)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to get profile picture: %v", err))
+			return
+		}
+		if pic == nil {
+			ErrorHTTPResp(c, http.StatusNotFound, "profile picture not found or hidden")
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "profile picture retrieved", pic)
+	}
+}
+
+func userInfoHandler(waClient ports.WhatsAppClient) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req UserInfoRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		results, err := handler.GetUserInfo(waClient, req.Targets)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to get user info: %v", err))
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "user info retrieved", results)
+	}
+}
+
+func getBotBehaviorConfigV1Handler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		SuccessHTTPResp(c, http.StatusOK, "bot behavior config retrieved", cfg_struct.GetBotBehaviorConfig())
+	}
+}
+
+func updateBotBehaviorConfigV1Handler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req cfg_struct.BotBehaviorConfigDB
+		if err := c.ShouldBindJSON(&req); err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		updated, err := cfg_struct.UpdateBotBehaviorConfig(req)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to update bot behavior config: %v", err))
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "bot behavior config updated", updated)
+	}
+}
+
 func RouterV1(waClient ports.WhatsAppClient, manager ports.Manager, chatCompleter ports.ChatCompleter, cfg *config.Config, router *gin.Engine) *gin.Engine {
 	v1 := router.Group(BOT_ROUTE_BASE)
 	{
 		v1.GET("/me", meHandler(waClient))
 		v1.GET("/contact/info/:number", contactInfoHandler(waClient))
+		v1.POST("/contact/check", checkNumbersHandler(waClient))
+		v1.GET("/contact/picture/:number", profilePictureHandler(waClient))
+		v1.POST("/contact/user-info", userInfoHandler(waClient))
 		v1.POST("/message/send", sendMessageHandler(waClient, manager))
 		v1.POST("/message/broadcast", broadcastMessageHandler(waClient))
 		v1.POST("/message/send-file", sendFileHandler(waClient, manager))
+		v1.POST("/message/react", reactMessageHandler(waClient))
+		v1.POST("/message/edit", editMessageHandler(waClient))
+		v1.POST("/message/revoke", revokeMessageHandler(waClient))
+		v1.POST("/message/presence", chatPresenceHandler(waClient))
+		v1.GET("/bot-config", getBotBehaviorConfigV1Handler())
+		v1.PUT("/bot-config", updateBotBehaviorConfigV1Handler())
 		v1.GET("/commands", getAllCommandsHandler(manager))
 		v1.POST("/store-ai-message", storeAIMessageHandler(manager))
 		v1.GET("/show-contacts", showAllContactsHandler(waClient))
 		v1.POST("/inject-conversation", injectAIConversationHandler(waClient, chatCompleter))
+		registerGroupAndChatRoutes(v1, waClient)
 	}
 
 	return router

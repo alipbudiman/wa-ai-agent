@@ -389,3 +389,42 @@ func (h *Agents) procContactMessage(v *events.Message) *ContactVCardInfo {
 func contactCardStringFormat(contact_info *ContactVCardInfo) string {
 	return fmt.Sprintf("Contact info:\nName: %s\nFull Name: %s\nPhone: %s", contact_info.N, contact_info.FN, contact_info.WAID)
 }
+
+func (h *Agents) procContactsArrayMessage(v *events.Message) []ContactVCardInfo {
+	if v == nil || v.Message == nil {
+		return nil
+	}
+	arr := v.Message.GetContactsArrayMessage()
+	if arr == nil || len(arr.GetContacts()) == 0 {
+		return nil
+	}
+
+	results := make([]ContactVCardInfo, 0, len(arr.GetContacts()))
+	for _, item := range arr.GetContacts() {
+		if item == nil {
+			continue
+		}
+		info, err := parseContactVCard(item.GetVcard())
+		if err != nil || info == nil {
+			continue
+		}
+		if info.FN == "" {
+			info.FN = strings.TrimSpace(item.GetDisplayName())
+		}
+		if info.N == "" && info.FN != "" {
+			info.N = info.FN
+		}
+		info.N = strings.ReplaceAll(info.N, ";", " ")
+		results = append(results, *info)
+	}
+	return results
+}
+
+func contactCardsArrayStringFormat(contacts []ContactVCardInfo) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Contacts shared (%d):\n", len(contacts)))
+	for i, c := range contacts {
+		sb.WriteString(fmt.Sprintf("%d. Name: %s | Full Name: %s | Phone: %s\n", i+1, c.N, c.FN, c.WAID))
+	}
+	return strings.TrimSpace(sb.String())
+}

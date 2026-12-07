@@ -39,6 +39,7 @@ const (
 	ADMINS_REPLY_AGENT_PATH string = "/admin-reply-agent"
 
 	ESCALATION_PATH string = "/escalation"
+	BOT_CONFIG_PATH string = "/bot-config"
 )
 
 var (
@@ -1463,6 +1464,20 @@ func ManagerRouter(manager ports.Manager, chatCompleter ports.ChatCompleter, waC
 			escalation.GET("/waiting/:identifier", getEscalationWaitingHandler())
 			escalation.POST("/disable", disableAIReplyHandler())
 			escalation.POST("/enable", enableAIReplyHandler())
+		}
+
+		botConfig := r.Group(BOT_CONFIG_PATH)
+		{
+			botConfig.GET("", getBotBehaviorConfigV1Handler())
+			botConfig.PUT("", updateBotBehaviorConfigV1Handler())
+		}
+
+		management := r.Group(MANAGEMENT_PATH)
+		{
+			registerGroupAndChatRoutes(management, waClient)
+			management.POST("/contact/check", checkNumbersHandler(waClient))
+			management.GET("/contact/picture/:number", profilePictureHandler(waClient))
+			management.POST("/contact/user-info", userInfoHandler(waClient))
 		}
 		
 

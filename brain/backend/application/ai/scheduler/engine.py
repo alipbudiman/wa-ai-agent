@@ -465,6 +465,38 @@ class SchedulerEngine:
             )
             return
 
+        # Plain self-reminder fast path: no AI tools executed, no cross-recipient send,
+        # safe to deliver directly for both regular users and admins.
+        if getattr(task, "is_self_reminder", False):
+            text = f"⏰ *Reminder*\n\n{task.instruction}"
+            finished = self._now_utc()
+            latency_ms = max(0, int((finished - started).total_seconds() * 1000))
+            delivery_recipient = (task.delivery_target or "").strip() or task.created_by
+            delivered = await self._deliver_text(delivery_recipient, text)
+            self._safe_store(
+                "finish successful self-reminder run",
+                self._store.record_run_finish,
+                run.id,
+                "success",
+                result_excerpt=text[:RESULT_EXCERPT_LIMIT],
+                delivered=delivered,
+                latency_ms=latency_ms,
+                finished_at_utc=finished,
+            )
+            next_run = compute_next_run(task.schedule, finished)
+            set_fields = {
+                "run_count": task.run_count + 1,
+                "current_attempt": 0,
+                "last_run_at_utc": started,
+                "last_status": "success",
+                "locked_at_utc": None,
+                "next_run_at_utc": next_run,
+            }
+            if next_run is None:
+                set_fields["enabled"] = False
+            self._safe_store("advance self-reminder task", self._store.update_task, task.id, set_fields)
+            return
+
         # Fire-time admin re-check. Two deliberately different outcomes:
         # - the check RAN and returned False (creator revoked) -> permanent
         #   pause + notify (the plan's layer-2 guarantee);

@@ -2,6 +2,7 @@ package rulebase
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	ports "github.com/alipbudiman/wa-ai-agent.git/internal/domain"
 	ai_providers_api "github.com/alipbudiman/wa-ai-agent.git/internal/infrastructure/ai/api"
 	"github.com/sashabaranov/go-openai"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -112,16 +114,17 @@ func (h *Agents) isFromGroup(v *events.Message) string {
 }
 
 func (h *Agents) getReplyMessage(v *events.Message) string {
-	if v == nil || v.RawMessage == nil {
+	if v == nil {
 		return ""
 	}
 
-	extended := v.RawMessage.GetExtendedTextMessage()
-	if extended == nil {
-		return ""
+	var contextInfo *waE2E.ContextInfo
+	if v.Message != nil {
+		contextInfo = getMessageContextInfo(v.Message)
 	}
-
-	contextInfo := extended.GetContextInfo()
+	if contextInfo == nil && v.RawMessage != nil {
+		contextInfo = getMessageContextInfo(v.RawMessage)
+	}
 	if contextInfo == nil {
 		return ""
 	}
@@ -131,29 +134,41 @@ func (h *Agents) getReplyMessage(v *events.Message) string {
 		return ""
 	}
 
+	var baseText string
 	if conversation := strings.TrimSpace(quoted.GetConversation()); conversation != "" {
-		return conversation
+		baseText = conversation
+	} else if quotedExtended := quoted.GetExtendedTextMessage(); quotedExtended != nil {
+		baseText = strings.TrimSpace(quotedExtended.GetText())
+	} else if quotedImage := quoted.GetImageMessage(); quotedImage != nil {
+		baseText = strings.TrimSpace(quotedImage.GetCaption())
+	} else if quotedVideo := quoted.GetVideoMessage(); quotedVideo != nil {
+		baseText = strings.TrimSpace(quotedVideo.GetCaption())
+	} else if quotedDoc := quoted.GetDocumentMessage(); quotedDoc != nil {
+		baseText = strings.TrimSpace(quotedDoc.GetCaption())
 	}
 
-	if quotedExtended := quoted.GetExtendedTextMessage(); quotedExtended != nil {
-		if text := strings.TrimSpace(quotedExtended.GetText()); text != "" {
-			return text
+	var parts []string
+	if baseText != "" {
+		parts = append(parts, baseText)
+	}
+
+	// If the quoted message contains media, download it so the AI can inspect/process it.
+	if h != nil && h.waclient != nil {
+		if quotedMedia, err := h.DownloadQuotedMedia(context.Background(), v); err == nil && quotedMedia != nil {
+			parts = append(parts, fmt.Sprintf("[quoted_media: kind=%s | path=%s | mime=%s]", quotedMedia.Kind, quotedMedia.FilePath, quotedMedia.MimeType))
 		}
 	}
 
-	if quotedImage := quoted.GetImageMessage(); quotedImage != nil {
-		if caption := strings.TrimSpace(quotedImage.GetCaption()); caption != "" {
-			return caption
+	if stanzaID := strings.TrimSpace(contextInfo.GetStanzaID()); stanzaID != "" {
+		participant := strings.TrimSpace(contextInfo.GetParticipant())
+		if participant != "" {
+			parts = append(parts, fmt.Sprintf("[quoted_message_id=%s | quoted_sender=%s]", stanzaID, participant))
+		} else {
+			parts = append(parts, fmt.Sprintf("[quoted_message_id=%s]", stanzaID))
 		}
 	}
 
-	if quotedVideo := quoted.GetVideoMessage(); quotedVideo != nil {
-		if caption := strings.TrimSpace(quotedVideo.GetCaption()); caption != "" {
-			return caption
-		}
-	}
-
-	return ""
+	return strings.Join(parts, "\n")
 }
 
 func (h *Agents) getMention(v *events.Message) []string {

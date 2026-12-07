@@ -27,10 +27,11 @@ Error contract: every tool returns a string starting with ``[OK]``,
 """
 
 import logging
+import re
 from datetime import datetime, timedelta
 
 from langchain_core.tools import StructuredTool
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from backend.application.ai.scheduler import (
     DailySchedule,
@@ -55,6 +56,55 @@ from backend.application.ai.tools.time import TimeTool
 
 
 logger = logging.getLogger("uvicorn.error")
+
+
+_DURATION_TOKEN_RE = re.compile(
+    r"(\d+)\s*(mo|bulan|bln|w|minggu|mgg|d|hari|h|jam|m|menit|mnt|min|s|detik|dtk|sec)",
+    re.IGNORECASE,
+)
+
+
+def parse_natural_duration(raw: str) -> timedelta:
+    """Parse natural duration strings such as '5m', '3h', '1d', '1w', '1mo', '2 jam 30 menit'.
+
+    Raises ValueError if no valid duration tokens are found or duration <= 0.
+    """
+    text = (raw or "").strip().lower()
+    if not text:
+        raise ValueError("duration is empty")
+    total_seconds = 0
+    matches = _DURATION_TOKEN_RE.findall(text)
+    if not matches:
+        raise ValueError(f"unsupported duration format: {raw!r} (examples: 5m, 3h, 1d, 1w, 1mo)")
+    for amount_str, unit in matches:
+        amount = int(amount_str)
+        u = unit.lower()
+        if u in {"s", "detik", "dtk", "sec"}:
+            total_seconds += amount
+        elif u in {"m", "menit", "mnt", "min"}:
+            total_seconds += amount * 60
+        elif u in {"h", "jam"}:
+            total_seconds += amount * 3600
+        elif u in {"d", "hari"}:
+            total_seconds += amount * 86400
+        elif u in {"w", "minggu", "mgg"}:
+            total_seconds += amount * 7 * 86400
+        elif u in {"mo", "bulan", "bln"}:
+            total_seconds += amount * 30 * 86400
+    if total_seconds <= 0:
+        raise ValueError("duration must be greater than zero")
+    return timedelta(seconds=total_seconds)
+
+
+class QuickReminderInput(BaseModel):
+    duration: str = Field(
+        description="Relative delay such as '5m', '3h', '1d', '1w', '1mo', or '2 jam 30 menit'. Minimum 2 minutes."
+    )
+    message: str = Field(description="Reminder text to deliver when the timer fires.")
+    target_number: str | None = Field(
+        default=None,
+        description="Optional recipient phone/JID. Omit for self-reminder back to this chat. Cross-recipient sends are ADMIN-ONLY.",
+    )
 
 
 class SchedulerTools:
@@ -867,4 +917,99 @@ class SchedulerTools:
                 "\n- str: '[OK] N run(s)...' history rows, or '[ERROR] Unknown task_id'."
             ),
             args_schema=ListScheduledTaskRunsInput,
+        )
+
+    def schedule_quick_reminder(
+        self, sender: str, delivery_target: str | None = None
+    ) -> StructuredTool:
+        """Schedule a one-shot quick reminder using natural duration (5m, 3h, 1d, 1w, 1mo).
+
+        - Self-reminders (delivering back to the requester's current chat) are allowed for all users
+          and delivered as plain text (no AI tool execution at fire time).
+        - Cross-recipient scheduled messages (explicit target_number different from sender/current chat)
+          remain strictly ADMIN-ONLY.
+        """
+        default_target = (delivery_target or "").strip() or (sender or "").strip()
+
+        def _quick_remind(
+            duration: str,
+            message: str,
+            target_number: str | None = None,
+        ) -> str:
+            clean_msg = (message or "").strip()
+            if not clean_msg:
+                return "[MISSING_DETAIL: message]"
+            try:
+                delta = parse_natural_duration(duration)
+            except ValueError as exc:
+                return f"[AMBIGUOUS: duration] {exc}"
+
+            if delta < timedelta(seconds=90):
+                return "[ERROR] Quick reminder duration must be at least 2 minutes (e.g. '2m', '5m', '1h')."
+
+            requested_target = (target_number or "").strip()
+            is_cross_recipient = bool(
+                requested_target
+                and requested_target not in {(sender or "").strip(), default_target}
+            )
+
+            if is_cross_recipient:
+                denial = self._deny(sender)
+                if denial:
+                    return (
+                        "[ERROR] admin-only: scheduling messages to another recipient is restricted to admins. "
+                        "Regular users may only create self-reminders for their own chat."
+                    )
+
+            now_utc = self.time_tool.now_utc()
+            run_at_utc = now_utc + delta
+            # Format strictly as 'YYYY-MM-DD HH:MM' in WIB (UTC+7).
+            wib_dt = run_at_utc + timedelta(hours=7)
+            run_at_wib = wib_dt.strftime("%Y-%m-%d %H:%M")
+
+            try:
+                schedule = OnceSchedule(run_at_wib=run_at_wib)
+            except ValidationError as exc:
+                return f"[ERROR] Could not build reminder time: {exc}"
+
+            next_run, next_run_error = self._compute_next_run_or_error(schedule, now_utc)
+            if next_run is None:
+                return next_run_error or "[ERROR] Could not compute reminder run time."
+
+            final_target = requested_target if is_cross_recipient else (delivery_target or None)
+            if is_cross_recipient:
+                instruction = f"Send WhatsApp message to {requested_target}: {clean_msg}"
+                is_self_reminder = False
+            else:
+                instruction = clean_msg
+                is_self_reminder = True
+
+            task = ScheduledTask(
+                name=f"Quick Reminder ({duration.strip()})",
+                agent_type="main",
+                instruction=instruction,
+                created_by=sender,
+                delivery_target=final_target,
+                is_self_reminder=is_self_reminder,
+                schedule=schedule,
+                next_run_at_utc=next_run,
+            )
+            created = self.store.create_task(task)
+            if created is None:
+                return "[ERROR] Could not save the reminder (database write failed)."
+            target_label = requested_target if is_cross_recipient else (default_target or sender)
+            return (
+                f"[OK] Reminder scheduled for {run_at_wib} WIB (in {duration.strip()}) -> {target_label}.\n"
+                f"Task ID: {created.id}"
+            )
+
+        return StructuredTool.from_function(  # pyright: ignore[reportUnknownMemberType]
+            func=_quick_remind,
+            name="schedule_quick_reminder",
+            description=(
+                "Schedule a one-shot quick reminder using natural durations like '5m', '3h', '1d', '1w', '1mo', "
+                "or Indonesian ('10 menit', '2 jam'). Regular users can create self-reminders back to this chat; "
+                "sending to a different target_number is strictly admin-only."
+            ),
+            args_schema=QuickReminderInput,
         )

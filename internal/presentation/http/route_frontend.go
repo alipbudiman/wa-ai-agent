@@ -712,5 +712,17 @@ func FrontendRouter(manager ports.Manager, chatCompleter ports.ChatCompleter, cf
 		})
 	})
 
+	router.GET("/bot-config", func(c *gin.Context) {
+		c.HTML(http.StatusOK, "botconfig.gohtml", gin.H{
+			"BotConfigEndpoint": fmt.Sprintf("%s%s", API_BASE_PATH, BOT_CONFIG_PATH),
+		})
+	})
+
+	router.GET("/management", func(c *gin.Context) {
+		c.HTML(http.StatusOK, "management.gohtml", gin.H{
+			"ManagementBaseURL": fmt.Sprintf("%s%s", API_BASE_PATH, MANAGEMENT_PATH),
+		})
+	})
+
 	return router
 }

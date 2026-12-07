@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Bot Configuration — WA AI Agent</title>
+	<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+	<link rel="preconnect" href="https://fonts.googleapis.com" />
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+	<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet" />
+	<style>
+		:root {
+			--color-bg: #090909;
+			--color-bg-soft: #121212;
+			--color-panel: #151515;
+			--color-accent: #d4ed31;
+			--color-cyan: #00e5ff;
+			--color-text: #f3f5f6;
+			--color-muted: #98a0a8;
+			--color-border: rgba(255, 255, 255, 0.1);
+			--font-sans: "Space Grotesk", system-ui, sans-serif;
+			--font-mono: "JetBrains Mono", monospace;
+		}
+		body {
+			background-color: var(--color-bg);
+			color: var(--color-text);
+			font-family: var(--font-sans);
+			min-height: 100vh;
+			background-image:
+				linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+				linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+				radial-gradient(circle at 14% -8%, rgba(212, 237, 49, 0.14), transparent 34%),
+				radial-gradient(circle at 100% 0%, rgba(0, 229, 255, 0.1), transparent 28%);
+			background-size: 40px 40px, 40px 40px, auto, auto;
+		}
+		.panel {
+			background: linear-gradient(155deg, rgba(26, 26, 26, 0.95), rgba(12, 12, 12, 0.95));
+			border: 1px solid var(--color-border);
+			border-radius: 14px;
+		}
+		.mono-label {
+			font-family: var(--font-mono);
+			font-size: 0.78rem;
+			letter-spacing: 0.08em;
+			text-transform: uppercase;
+			color: var(--color-accent);
+		}
+		.section-desc {
+			color: var(--color-muted);
+			font-size: 0.9rem;
+		}
+		.form-control, .form-select {
+			background-color: #101010;
+			border: 1px solid rgba(255, 255, 255, 0.14);
+			color: var(--color-text);
+		}
+		.form-control:focus, .form-select:focus {
+			background-color: #141414;
+			color: var(--color-text);
+			border-color: rgba(212, 237, 49, 0.7);
+			box-shadow: 0 0 0 0.2rem rgba(212, 237, 49, 0.15);
+		}
+		.form-check-input:checked {
+			background-color: var(--color-accent);
+			border-color: var(--color-accent);
+		}
+		.btn-accent {
+			background: linear-gradient(120deg, rgba(212, 237, 49, 0.22), rgba(212, 237, 49, 0.08));
+			border: 1px solid rgba(212, 237, 49, 0.7);
+			color: var(--color-accent);
+			font-family: var(--font-mono);
+			font-weight: 600;
+		}
+		.btn-accent:hover {
+			background: rgba(212, 237, 49, 0.28);
+			color: #fff;
+		}
+		.btn-back {
+			background: rgba(255, 255, 255, 0.05);
+			border: 1px solid var(--color-border);
+			color: var(--color-text);
+			font-family: var(--font-mono);
+		}
+		.btn-back:hover {
+			border-color: var(--color-cyan);
+			color: var(--color-cyan);
+		}
+		.status-toast {
+			position: fixed;
+			top: 20px;
+			right: 20px;
+			z-index: 1200;
+			padding: 0.85rem 1.2rem;
+			border-radius: 10px;
+			background: rgba(18, 22, 24, 0.96);
+			border: 1px solid rgba(212, 237, 49, 0.6);
+			color: var(--color-text);
+			font-family: var(--font-mono);
+			font-size: 0.86rem;
+			display: none;
+		}
+		.badge-default-off {
+			font-family: var(--font-mono);
+			font-size: 0.72rem;
+			background: rgba(0, 229, 255, 0.12);
+			color: var(--color-cyan);
+			border: 1px solid rgba(0, 229, 255, 0.35);
+			padding: 0.15rem 0.45rem;
+			border-radius: 6px;
+		}
+	</style>
+</head>
+<body>
+	<div id="statusToast" class="status-toast" role="status" aria-live="polite"></div>
+
+	<main class="container py-4 py-lg-5">
+		<header class="panel p-3 p-lg-4 mb-4 d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3">
+			<div>
+				<div class="mono-label mb-1">// module 12 • bot configuration</div>
+				<h1 class="h4 mb-1">Bot Behavior &amp; Feature Configuration</h1>
+				<p class="section-desc mb-0">Atur notifikasi proses, LLM reaction subprocess, fitur media (Sticker/GIF/View-Once), STT/OCR engine, dan kebijakan memory/HITL.</p>
+			</div>
+			<div class="d-flex gap-2">
+				<a href="/" class="btn btn-back">&larr; Hub</a>
+				<button id="saveBtn" type="button" class="btn btn-accent">Save Configuration</button>
+			</div>
+		</header>
+
+		<form id="botConfigForm" class="row g-4">
+			<!-- 1. Process Notification & Reaction Subprocess -->
+			<div class="col-12 col-lg-6">
+				<section class="panel p-4 h-100">
+					<div class="mono-label mb-2">[ 01 ] Process Notification &amp; AI Reactions</div>
+					<p class="section-desc mb-3">Tentukan bagaimana bot memberi sinyal saat memproses permintaan dan apakah subprocess LLM ringan aktif untuk reaksi ekspresif.</p>
+
+					<div class="mb-3">
+						<label for="processNotificationMode" class="form-label fw-semibold">Process Notification Mode</label>
+						<select id="processNotificationMode" class="form-select">
+							<option value="message">Message ("⏳ Processing your request...")</option>
+							<option value="reaction">Reaction Emoji (⏳ → ✅ / ❌, lebih bersih)</option>
+							<option value="off">Full Off (Silent + Typing indicator saja)</option>
+						</select>
+					</div>
+
+					<hr class="border-secondary opacity-25 my-3" />
+
+					<div class="form-check form-switch mb-3">
+						<input class="form-check-input" type="checkbox" id="aiReactionEnabled" />
+						<label class="form-check-label fw-semibold" for="aiReactionEnabled">Enable AI Expressive Reaction Subprocess (Async)</label>
+						<div class="section-desc">Menjalankan subprocess LLM non-reasoning secara async (tanpa memperlambat balasan utama) khusus untuk pesan yang ditujukan ke bot.</div>
+					</div>
+
+					<div class="row g-3">
+						<div class="col-md-4">
+							<label for="aiReactionScope" class="form-label">Reaction Scope</label>
+							<select id="aiReactionScope" class="form-select">
+								<option value="both">Input &amp; Output</option>
+								<option value="input_only">Input Only</option>
+								<option value="output_only">Output Only</option>
+							</select>
+						</div>
+						<div class="col-md-4">
+							<label for="aiReactionProvider" class="form-label">Provider</label>
+							<select id="aiReactionProvider" class="form-select">
+								<option value="default">default (Active)</option>
+								<option value="ollama">ollama</option>
+								<option value="openrouter">openrouter</option>
+								<option value="openai">openai</option>
+								<option value="google">google</option>
+								<option value="anthropic">anthropic</option>
+								<option value="nvidia">nvidia</option>
+								<option value="minimax">minimax</option>
+							</select>
+						</div>
+						<div class="col-md-4">
+							<label for="aiReactionModel" class="form-label">Model Name</label>
+							<input id="aiReactionModel" type="text" class="form-control" placeholder="default" />
+						</div>
+					</div>
+				</section>
+			</div>
+
+			<!-- 2. Media Capabilities (Sticker, GIF, View-Once) -->
+			<div class="col-12 col-lg-6">
+				<section class="panel p-4 h-100">
+					<div class="mono-label mb-2">[ 02 ] Media Capabilities &amp; Context Memory</div>
+					<p class="section-desc mb-3">Kontrol izin AI agent untuk membuat, mengelola (CRUD context memory), dan mengirim media ekspresif. Dapat juga diubah lewat direct command.</p>
+
+					<div class="form-check form-switch mb-3">
+						<input class="form-check-input" type="checkbox" id="stickerFeatureEnabled" />
+						<label class="form-check-label fw-semibold" for="stickerFeatureEnabled">
+							Sticker CRUD &amp; Context Memory <span class="badge-default-off ms-1">default OFF</span>
+						</label>
+						<div class="section-desc">Izinkan agent membuat, menyimpan, memilih, dan mengirim Sticker (<code>/sticker-mode on|off</code>).</div>
+					</div>
+
+					<div class="form-check form-switch mb-3">
+						<input class="form-check-input" type="checkbox" id="gifFeatureEnabled" />
+						<label class="form-check-label fw-semibold" for="gifFeatureEnabled">
+							GIF Playback &amp; Context Memory <span class="badge-default-off ms-1">default OFF</span>
+						</label>
+						<div class="section-desc">Izinkan agent mengelola dan mengirim GIF Playback (<code>/gif-mode on|off</code>).</div>
+					</div>
+
+					<div class="form-check form-switch mb-2">
+						<input class="form-check-input" type="checkbox" id="viewOnceFeatureEnabled" />
+						<label class="form-check-label fw-semibold" for="viewOnceFeatureEnabled">
+							View-Once Media <span class="badge-default-off ms-1">default OFF</span>
+						</label>
+						<div class="section-desc">Izinkan agent mengirim gambar/video sekali lihat (<code>/viewonce-mode on|off</code>).</div>
+					</div>
+				</section>
+			</div>
+
+			<!-- 3. STT & OCR / Vision Engine -->
+			<div class="col-12 col-lg-6">
+				<section class="panel p-4 h-100">
+					<div class="mono-label mb-2">[ 03 ] Audio-to-Text (STT) &amp; OCR / Vision Engine</div>
+					<p class="section-desc mb-3">Default berjalan <strong>lokal</strong> (faster-whisper + Tesseract). Aktifkan mode API untuk memakai provider cloud aktif dengan auto-fallback lokal saat offline.</p>
+
+					<div class="row g-3">
+						<div class="col-md-6">
+							<label for="sttMode" class="form-label fw-semibold">Voice Note STT Engine</label>
+							<select id="sttMode" class="form-select">
+								<option value="local">Local (faster-whisper — Default)</option>
+								<option value="api">API (OpenAI/Gemini + Local Fallback)</option>
+							</select>
+						</div>
+						<div class="col-md-6">
+							<label for="ocrVisionMode" class="form-label fw-semibold">Image OCR / Vision Engine</label>
+							<select id="ocrVisionMode" class="form-select">
+								<option value="local">Local (Tesseract OCR — Default)</option>
+								<option value="api">API (Multimodal LLM + Local Fallback)</option>
+							</select>
+						</div>
+					</div>
+				</section>
+			</div>
+
+			<!-- 4. Memory Retention, Polls & Group HITL Defaults -->
+			<div class="col-12 col-lg-6">
+				<section class="panel p-4 h-100">
+					<div class="mono-label mb-2">[ 04 ] Memory Retention, Poll &amp; Group HITL Defaults</div>
+					<p class="section-desc mb-3">Nilai default TTL untuk Group Event Memory &amp; Anti-Unsend, durasi Poll, serta mode konfirmasi (HITL) aksi grup.</p>
+
+					<div class="row g-3 mb-3">
+						<div class="col-md-4">
+							<label for="antiUnsendMediaTTLDays" class="form-label">Media TTL (days)</label>
+							<input id="antiUnsendMediaTTLDays" type="number" min="1" max="365" class="form-control" />
+						</div>
+						<div class="col-md-4">
+							<label for="groupMemoryTTLDays" class="form-label">Event Log TTL (days)</label>
+							<input id="groupMemoryTTLDays" type="number" min="1" max="365" class="form-control" />
+						</div>
+						<div class="col-md-4">
+							<label for="pollDefaultTimeoutMinutes" class="form-label">Poll Timeout (min)</label>
+							<input id="pollDefaultTimeoutMinutes" type="number" min="1" max="1440" class="form-control" />
+						</div>
+					</div>
+
+					<div class="row g-3">
+						<div class="col-md-6">
+							<label for="defaultGroupMemberHITL" class="form-label">Group Member Action HITL</label>
+							<select id="defaultGroupMemberHITL" class="form-select">
+								<option value="manual">Manual Confirmation (HITL)</option>
+								<option value="auto">Auto Execute (No Hold)</option>
+							</select>
+						</div>
+						<div class="col-md-6">
+							<label for="defaultGroupSettingsHITL" class="form-label">Group Settings Action HITL</label>
+							<select id="defaultGroupSettingsHITL" class="form-select">
+								<option value="manual">Manual Confirmation (HITL)</option>
+								<option value="auto">Auto Execute (No Hold)</option>
+							</select>
+						</div>
+					</div>
+				</section>
+			</div>
+		</form>
+	</main>
+
+	<script>
+		const endpoint = "{{ .BotConfigEndpoint }}";
+		const toast = document.getElementById("statusToast");
+		const saveBtn = document.getElementById("saveBtn");
+
+		function showToast(msg, isError = false) {
+			toast.textContent = msg;
+			toast.style.borderColor = isError ? "#ff5c5c" : "rgba(212, 237, 49, 0.7)";
+			toast.style.display = "block";
+			clearTimeout(window.__toastTimer);
+			window.__toastTimer = setTimeout(() => { toast.style.display = "none"; }, 3200);
+		}
+
+		function applyConfig(cfg) {
+			document.getElementById("processNotificationMode").value = cfg.process_notification_mode || "message";
+			document.getElementById("aiReactionEnabled").checked = Boolean(cfg.ai_reaction_enabled);
+			document.getElementById("aiReactionScope").value = cfg.ai_reaction_scope || "both";
+			document.getElementById("aiReactionProvider").value = cfg.ai_reaction_provider || "default";
+			document.getElementById("aiReactionModel").value = cfg.ai_reaction_model || "default";
+			document.getElementById("stickerFeatureEnabled").checked = Boolean(cfg.sticker_feature_enabled);
+			document.getElementById("gifFeatureEnabled").checked = Boolean(cfg.gif_feature_enabled);
+			document.getElementById("viewOnceFeatureEnabled").checked = Boolean(cfg.view_once_feature_enabled);
+			document.getElementById("sttMode").value = cfg.stt_mode || "local";
+			document.getElementById("ocrVisionMode").value = cfg.ocr_vision_mode || "local";
+			document.getElementById("antiUnsendMediaTTLDays").value = cfg.anti_unsend_media_ttl_days || 7;
+			document.getElementById("groupMemoryTTLDays").value = cfg.group_memory_ttl_days || 30;
+			document.getElementById("pollDefaultTimeoutMinutes").value = cfg.poll_default_timeout_minutes || 5;
+			document.getElementById("defaultGroupMemberHITL").value = cfg.default_group_member_hitl || "manual";
+			document.getElementById("defaultGroupSettingsHITL").value = cfg.default_group_settings_hitl || "manual";
+		}
+
+		function collectConfig() {
+			return {
+				process_notification_mode: document.getElementById("processNotificationMode").value,
+				ai_reaction_enabled: document.getElementById("aiReactionEnabled").checked,
+				ai_reaction_scope: document.getElementById("aiReactionScope").value,
+				ai_reaction_provider: document.getElementById("aiReactionProvider").value,
+				ai_reaction_model: document.getElementById("aiReactionModel").value.trim() || "default",
+				sticker_feature_enabled: document.getElementById("stickerFeatureEnabled").checked,
+				gif_feature_enabled: document.getElementById("gifFeatureEnabled").checked,
+				view_once_feature_enabled: document.getElementById("viewOnceFeatureEnabled").checked,
+				stt_mode: document.getElementById("sttMode").value,
+				ocr_vision_mode: document.getElementById("ocrVisionMode").value,
+				anti_unsend_media_ttl_days: parseInt(document.getElementById("antiUnsendMediaTTLDays").value, 10) || 7,
+				group_memory_ttl_days: parseInt(document.getElementById("groupMemoryTTLDays").value, 10) || 30,
+				poll_default_timeout_minutes: parseInt(document.getElementById("pollDefaultTimeoutMinutes").value, 10) || 5,
+				default_group_member_hitl: document.getElementById("defaultGroupMemberHITL").value,
+				default_group_settings_hitl: document.getElementById("defaultGroupSettingsHITL").value,
+			};
+		}
+
+		async function loadConfig() {
+			try {
+				const res = await fetch(endpoint);
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Failed to load config");
+				applyConfig(payload.data || {});
+			} catch (err) {
+				showToast("Load failed: " + err.message, true);
+			}
+		}
+
+		saveBtn.addEventListener("click", async () => {
+			saveBtn.disabled = true;
+			saveBtn.textContent = "Saving...";
+			try {
+				const res = await fetch(endpoint, {
+					method: "PUT",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(collectConfig()),
+				});
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Failed to save config");
+				applyConfig(payload.data || {});
+				showToast("Bot configuration saved!");
+			} catch (err) {
+				showToast("Save failed: " + err.message, true);
+			} finally {
+				saveBtn.disabled = false;
+				saveBtn.textContent = "Save Configuration";
+			}
+		});
+
+		loadConfig();
+	</script>
+</body>
+</html>

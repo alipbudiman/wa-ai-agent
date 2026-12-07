@@ -36,58 +36,93 @@ func GetContactInfo(waClient ports.WhatsAppClient, number string) (types.Contact
 }
 
 func SendMessage(waClient ports.WhatsAppClient, manager ports.Manager, number string, message string, store bool) error {
-	err := waClient.SendText(context.Background(), number, &waE2E.Message{
-		Conversation: proto.String(message),
-	})
-	if err != nil {
-		log.Printf("failed to send message to %s: %v", number, err)
-		return err
-	}
+	_, err := SendMessageWithOptions(waClient, manager, ports.SendMessageOptions{
+		To:      number,
+		Message: message,
+	}, store)
+	return err
+}
 
-	contact_info, err := waClient.GetContact(context.Background(), number)
+func SendMessageWithOptions(waClient ports.WhatsAppClient, manager ports.Manager, opts ports.SendMessageOptions, store bool) (string, error) {
+	msgID, err := waClient.SendMessageWithOptions(context.Background(), opts)
 	if err != nil {
-		log.Printf("failed to get contact info for %s: %v", number, err)
-		return err
-	}
-
-	new_jid, err := waClient.ParseJID(number)
-	if err != nil {
-		log.Printf("failed to parse jid for %s: %v", number, err)
-		return err
+		log.Printf("failed to send message to %s: %v", opts.To, err)
+		return "", err
 	}
 
 	if store {
-		err = manager.StoreInboxMessage(ports.InboxMessage{
-			JID:        new_jid,
-			MsgID:      pkg.GenerateUID(),
-			FullName:   contact_info.FullName,
-			PushName:   contact_info.PushName,
-			Number:     new_jid.User,
-			Message:    message,
-			FromMe:     true,
-			ReceivedAt: time.Now().Unix(),
-			Read:       true,
-		})
-		if err != nil {
-			if err := waClient.SendText(context.Background(), number, &waE2E.Message{
-				Conversation: proto.String(err.Error()),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
+		contact_info, contactErr := waClient.GetContact(context.Background(), opts.To)
+		new_jid, jidErr := waClient.ParseJID(opts.To)
+		if contactErr == nil && jidErr == nil {
+			storeID := msgID
+			if storeID == "" {
+				storeID = pkg.GenerateUID()
+			}
+			err = manager.StoreInboxMessage(ports.InboxMessage{
+				JID:        new_jid,
+				MsgID:      storeID,
+				FullName:   contact_info.FullName,
+				PushName:   contact_info.PushName,
+				Number:     new_jid.User,
+				Message:    opts.Message,
+				FromMe:     true,
+				ReceivedAt: time.Now().Unix(),
+				Read:       true,
+			})
+			if err != nil {
+				log.Printf("failed to store sent message to inbox: %v", err)
 			}
 		}
 	}
-	log.Printf("message sent to %s successfully", number)
-	return nil
+	log.Printf("message sent to %s successfully (id=%s)", opts.To, msgID)
+	return msgID, nil
 }
 
 func SendFile(waClient ports.WhatsAppClient, manager ports.Manager, number string, filePath string, caption string) error {
-	err := waClient.SendFile(context.Background(), number, filePath, caption)
+	_, err := SendFileWithOptions(waClient, manager, ports.SendFileOptions{
+		To:       number,
+		FilePath: filePath,
+		Caption:  caption,
+	})
+	return err
+}
+
+func SendFileWithOptions(waClient ports.WhatsAppClient, manager ports.Manager, opts ports.SendFileOptions) (string, error) {
+	msgID, err := waClient.SendFileWithOptions(context.Background(), opts)
 	if err != nil {
-		log.Printf("failed to send file to %s: %v", number, err)
-		return err
+		log.Printf("failed to send file to %s: %v", opts.To, err)
+		return "", err
 	}
-	log.Printf("file sent to %s successfully", number)
-	return nil
+	log.Printf("file sent to %s successfully (id=%s)", opts.To, msgID)
+	return msgID, nil
+}
+
+func SendReaction(waClient ports.WhatsAppClient, chatJID, senderJID, messageID, emoji string, fromMe bool) (string, error) {
+	return waClient.SendReaction(context.Background(), chatJID, senderJID, messageID, emoji, fromMe)
+}
+
+func EditMessage(waClient ports.WhatsAppClient, chatJID, messageID, newText string) (string, error) {
+	return waClient.EditMessage(context.Background(), chatJID, messageID, newText)
+}
+
+func RevokeMessage(waClient ports.WhatsAppClient, chatJID, senderJID, messageID string) (string, error) {
+	return waClient.RevokeMessage(context.Background(), chatJID, senderJID, messageID)
+}
+
+func SendChatPresence(waClient ports.WhatsAppClient, chatJID string, composing bool) error {
+	return waClient.SendChatPresence(context.Background(), chatJID, composing)
+}
+
+func CheckWhatsAppNumbers(waClient ports.WhatsAppClient, numbers []string) ([]ports.WhatsAppNumberCheck, error) {
+	return waClient.IsOnWhatsApp(context.Background(), numbers)
+}
+
+func GetProfilePicture(waClient ports.WhatsAppClient, target string, preview bool) (*ports.ProfilePictureResult, error) {
+	return waClient.GetProfilePicture(context.Background(), target, preview)
+}
+
+func GetUserInfo(waClient ports.WhatsAppClient, targets []string) (map[string]ports.UserInfoResult, error) {
+	return waClient.GetUserInfo(context.Background(), targets)
 }
 
 func BroadcastMessage(waClient ports.WhatsAppClient, message string) error {

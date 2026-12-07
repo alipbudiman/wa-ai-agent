@@ -42,6 +42,13 @@ from backend.application.ai.helper.subtask_manager import (
     wrap_with_execution_mode,
 )
 from backend.application.ai.reply import ReplyAgentUsecase
+from backend.application.media.stt_ocr import MediaProcessingService
+from backend.application.ai.tools.group_chat_tools import GroupChatTools
+from backend.application.ai.memory.group_memory import GroupMemoryStore
+from backend.application.ai.memory.media_library import MediaLibraryStore
+from backend.application.ai.tools.poll import PollTools
+from backend.application.ai.tools.utilities import UtilityTools
+from backend.application.ai.tools.games import GroupGamesEngine
 from config.config import Config, BASE_DIR
 
 from langgraph.graph import StateGraph, START, END # pyright: ignore[reportMissingTypeStubs]
@@ -186,6 +193,13 @@ class ChatAgentUseCase:
         self.time_tool = TimeTool()
         self.parse_tool = ParseTool()
         self.wa_integration_tool = WhatsAppIntegration()
+        self.media_service = MediaProcessingService()
+        self.group_chat_tools = GroupChatTools()
+        self.group_memory = GroupMemoryStore()
+        self.media_library = MediaLibraryStore(wa_integration=self.wa_integration_tool)
+        self.poll_tools = PollTools()
+        self.utility_tools = UtilityTools()
+        self.games_engine = GroupGamesEngine(wa_integration=self.wa_integration_tool)
         self.bg_manager = BackgroundTaskManager(wa_integration_tool=self.wa_integration_tool)
         self.db_access_tool = DBAcess()
         self.scheduler_tools = SchedulerTools()
@@ -1352,11 +1366,54 @@ class ChatAgentUseCase:
             self.wa_integration_tool.send_message(sender=sender, hitl=send_hitl),
             self.wa_integration_tool.send_file(sender=sender, hitl=send_hitl),
             self.wa_integration_tool.get_all_contacts(sender=sender),
+            self.wa_integration_tool.react_to_message(),
+            self.wa_integration_tool.edit_message(),
+            self.wa_integration_tool.revoke_message(),
+            self.wa_integration_tool.check_whatsapp_numbers(),
+            self.wa_integration_tool.get_profile_picture(),
+            self.wa_integration_tool.get_user_detail(),
+            self.wa_integration_tool.forward_message(sender=sender, hitl=send_hitl),
+            self.wa_integration_tool.send_rich_link_message(sender=sender, hitl=send_hitl),
+            self.media_service.make_transcribe_audio_tool(),
+            self.media_service.make_ocr_image_tool(),
+            self.group_chat_tools.list_joined_groups(),
+            self.group_chat_tools.get_group_info(),
+            self.group_chat_tools.manage_group_participants(actor=actor),
+            self.group_chat_tools.update_group_settings(actor=actor),
+            self.group_chat_tools.group_invite_actions(actor=actor),
+            self.group_chat_tools.leave_group(actor=actor),
+            self.group_chat_tools.mention_group_members(),
+            self.group_chat_tools.manage_group_moderation(actor=actor),
+            self.group_chat_tools.manage_blocklist(actor=actor),
+            self.group_chat_tools.mute_chat(actor=actor),
+            self.group_chat_tools.delete_chat(actor=actor),
+            self.group_chat_tools.update_bot_profile(actor=actor),
+            self.group_memory.make_query_group_events_tool(),
+            self.group_memory.make_query_revoked_messages_tool(),
+            self.group_memory.make_search_group_memory_tool(),
+            self.poll_tools.create_poll(creator=actor),
+            self.poll_tools.start_grill_us_poll(creator=actor),
+            self.poll_tools.check_poll_status(),
+            self.poll_tools.resolve_poll_approval(actor=actor),
+            self.media_library.make_save_tool(creator=actor),
+            self.media_library.make_search_tool(),
+            self.media_library.make_delete_tool(),
+            self.media_library.make_send_tool(sender=sender, hitl=send_hitl),
+            self.utility_tools.generate_qr_code(),
+            self.utility_tools.convert_document_or_media(),
+            self.utility_tools.git_clone_zip(),
+            self.utility_tools.group_notes_crud(),
+            self.games_engine.make_matchmaker_tool(),
+            self.games_engine.make_animal_lookalike_tool(),
+            self.games_engine.make_tebak_gambar_tool(),
+            self.games_engine.make_gacha_card_tool(),
+            self.games_engine.make_minesweeper_tool(),
             self.terminalx_tool.simple_exec(sender=sender),
             self.filex_tool.generate_images(sender=sender),
             # scheduled AI task tools (admin-only, bound to human actor identity;
             # create_scheduled_task delivers back to group when created in a group)
             self.scheduler_tools.create_scheduled_task(sender=actor, delivery_target=delivery_target),
+            self.scheduler_tools.schedule_quick_reminder(sender=actor, delivery_target=delivery_target),
             self.scheduler_tools.list_scheduled_tasks(sender=actor),
             self.scheduler_tools.update_scheduled_task(sender=actor),
             self.scheduler_tools.delete_scheduled_task(sender=actor),

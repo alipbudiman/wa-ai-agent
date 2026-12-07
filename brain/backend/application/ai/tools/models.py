@@ -45,8 +45,12 @@ class InputHistory(BaseModel):
     func_name: str = Field(description="Function name of the tool that was called.")
 
 class SendMessageInput(BaseModel):
-    number: str = Field(description="Recipient identifier. Required. Use a clean numeric user ID (e.g., 6281234567890) or a full WhatsApp JID when server must be preserved (e.g., 867051314767696@lid). Never guess or fabricate this value.")
+    number: str = Field(description="Recipient identifier. Required. Use a clean numeric user ID (e.g., 6281234567890) or a full WhatsApp JID when server must be preserved (e.g., 867051314767696@lid or 120363xxx@g.us). Never guess or fabricate this value.")
     message: str = Field(description="Message content to send. Required.")
+    reply_to_message_id: str | None = Field(default=None, description="Optional WhatsApp message ID to quote/reply to. Only set when replying to a specific message improves clarity (e.g., busy group chat or referencing an earlier message); leave None for normal sequential replies.")
+    reply_to_participant: str | None = Field(default=None, description="Optional sender JID of the quoted message (useful in group chats).")
+    quoted_text: str | None = Field(default=None, description="Optional short excerpt of the quoted message.")
+    mentions: list[str] | None = Field(default=None, description="Optional list of participant JIDs/numbers to mention (include @<number> in message text when mentioning).")
 
 class BroadcastToAdminsInput(BaseModel):
     message: str = Field(
@@ -68,14 +72,92 @@ class SendFileInput(BaseModel):
         description=(
             "Absolute or relative path to the file to send. Required. "
             "The file MUST be located inside the 'playground/' directory. "
-            "Always compress the file/folder first using the 'compress' tool before sending. "
-            "Pass the resulting compressed file path here."
+            "Always compress non-media files/folders first using the 'compress' tool before sending. "
+            "Pass the resulting file path here."
         )
     )
     caption: str | None = Field(
         default=None,
         description="Optional caption or description for the file being sent."
     )
+    mode: Literal["auto", "sticker", "voice_note", "gif", "document"] = Field(
+        default="auto",
+        description="Delivery mode: 'auto' (default), 'sticker' (WebP sticker; requires sticker feature enabled), 'voice_note' (PTT Opus audio), 'gif' (GIF playback; requires gif feature enabled), or 'document'."
+    )
+    view_once: bool = Field(
+        default=False,
+        description="Send image/video as View-Once (requires view_once feature enabled in Bot Configuration)."
+    )
+    is_animated: bool = Field(
+        default=False,
+        description="Set True when sending an animated WebP sticker."
+    )
+    audio_seconds: int | None = Field(
+        default=None,
+        description="Optional duration in seconds when mode='voice_note'."
+    )
+    reply_to_message_id: str | None = Field(
+        default=None,
+        description="Optional WhatsApp message ID to quote/reply to."
+    )
+    reply_to_participant: str | None = Field(
+        default=None,
+        description="Optional sender JID of the quoted message."
+    )
+    mentions: list[str] | None = Field(
+        default=None,
+        description="Optional list of participant JIDs/numbers to mention in caption."
+    )
+
+
+class ReactToMessageInput(BaseModel):
+    chat_jid: str = Field(description="Target chat JID or phone number where the message exists. Required.")
+    message_id: str = Field(description="WhatsApp message ID to react to. Required.")
+    emoji: str = Field(description="Single emoji reaction (e.g. '👍', '🔥', '✅') or 'remove' / '' to remove reaction.")
+    sender_jid: str | None = Field(default=None, description="Sender JID of the target message (required for group chats when reacting to another user's message).")
+    from_me: bool = Field(default=False, description="True if reacting to a message sent by the bot itself.")
+
+
+class EditMessageInput(BaseModel):
+    chat_jid: str = Field(description="Target chat JID or phone number where the bot's message was sent. Required.")
+    message_id: str = Field(description="Message ID of the bot's previously sent message to edit. Required.")
+    new_text: str = Field(description="Updated message content. Required.")
+
+
+class RevokeMessageInput(BaseModel):
+    chat_jid: str = Field(description="Target chat JID or phone number. Required.")
+    message_id: str = Field(description="Message ID to unsend/revoke (for example, the quoted bot message ID when user replies asking to delete it). Required.")
+    sender_jid: str | None = Field(default=None, description="Optional sender JID (leave empty to revoke bot's own message; pass target sender JID when revoking another member's message as group admin).")
+
+
+class CheckWhatsAppNumbersInput(BaseModel):
+    numbers: list[str] = Field(description="List of phone numbers to verify registration status on WhatsApp (e.g. ['6281234567890']). Required.")
+
+
+class GetProfilePictureInput(BaseModel):
+    target: str = Field(description="Target phone number, user JID, or group JID whose profile picture should be fetched. Required.")
+    preview: bool = Field(default=False, description="True to fetch low-res thumbnail preview; False (default) for full resolution.")
+
+
+class GetUserDetailInput(BaseModel):
+    targets: list[str] = Field(description="List of phone numbers or WhatsApp JIDs to query server-side profile details (about/status, verified business name, devices). Required.")
+
+
+class ForwardMessageInput(BaseModel):
+    number: str = Field(description="Recipient phone number or WhatsApp JID. Required.")
+    message: str = Field(description="Message text to forward. Required.")
+    forwarding_score: int = Field(default=1, ge=1, le=5, description="WhatsApp forwarding badge score (default 1).")
+
+
+class SendRichLinkInput(BaseModel):
+    number: str = Field(description="Recipient phone number or WhatsApp JID. Required.")
+    message: str = Field(description="Main text body of the message. Required.")
+    title: str = Field(description="Card title shown in the rich preview header. Required.")
+    body: str | None = Field(default=None, description="Optional subtitle/description for the rich preview.")
+    source_url: str = Field(description="Target destination URL opened when user taps the preview card. Required.")
+    media_url: str | None = Field(default=None, description="Optional media URL associated with the card.")
+    thumbnail_path: str | None = Field(default=None, description="Optional local image path inside playground/ to embed as preview thumbnail.")
+    mentions: list[str] | None = Field(default=None, description="Optional list of participant JIDs/numbers to mention.")
 
 class CommandInput(BaseModel):
     command: str = Field(description="Command to execute in the terminal. Required.")

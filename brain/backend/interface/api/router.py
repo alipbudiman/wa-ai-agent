@@ -878,3 +878,48 @@ def create_scoring_agent(usecase: ScoringAgent) -> APIRouter:
         return usecase.get_raw_scoring_data(agent_name, count)
 
     return router
+
+
+class MediaTranscribeRequest(BaseModel):
+    file_path: str
+    language: str | None = None
+
+
+class MediaOCRRequest(BaseModel):
+    file_path: str
+    prompt: str | None = None
+
+
+def create_media_processing_router() -> APIRouter:
+    from backend.application.media.stt_ocr import MediaProcessingService
+
+    router = APIRouter(prefix="/media", tags=["media"])
+    service = MediaProcessingService()
+
+    @router.post("/transcribe")
+    def transcribe_media(req: MediaTranscribeRequest):
+        return service.transcribe_audio(req.file_path, language=req.language)
+
+    @router.post("/ocr")
+    def ocr_media(req: MediaOCRRequest):
+        return service.ocr_image(req.file_path, prompt=req.prompt)
+
+    return router
+
+
+class GameExecuteRequest(BaseModel):
+    game: str
+    payload: dict = Field(default_factory=dict)
+
+
+def create_games_router() -> APIRouter:
+    from backend.application.ai.tools.games import GroupGamesEngine
+
+    router = APIRouter(prefix="/games", tags=["games"])
+    engine = GroupGamesEngine()
+
+    @router.post("/execute")
+    def execute_game(req: GameExecuteRequest):
+        return engine.execute_command(req.game, req.payload)
+
+    return router

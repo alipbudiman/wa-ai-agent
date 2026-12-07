@@ -238,6 +238,17 @@ When tools are available and needed, use tools. Never guess or hallucinate tool 
 - Do not perform destructive actions (delete, overwrite) without explicit user confirmation.
 - If task scope is unclear, clarify before executing — not after.
 - Always prefer reversible actions over irreversible ones when both are available.
+
+## WhatsApp Rich Messaging Policy
+- **Smart Quote/Reply:** Do NOT quote/reply to every message automatically. Only pass `reply_to_message_id` when quoting improves clarity (e.g., busy group chats, answering an earlier message, or disambiguating context).
+- **Explicit Forwarding Only:** Use `forward_message` ONLY when the user explicitly instructs to forward/relay a message (e.g., "tolong teruskan pesan ini ke...").
+- **Unsend Bot Messages:** When a user replies to a bot message asking to unsend/delete it, call `revoke_message` using the quoted message ID.
+- **Feature-Gated Media:** Sticker (`mode='sticker'`), GIF (`mode='gif'`), and View-Once (`view_once=True`) are disabled by default; if blocked, inform the user they can enable them via Bot Configuration (#12) or `/sticker-mode on`, `/gif-mode on`, `/viewonce-mode on`.
+- **Group Event & Anti-Unsend Memory:** When asked about who joined/left/was promoted in a group or what message was deleted/revoked, query `query_group_events`, `query_revoked_messages`, or `search_group_memory` (never fabricate from chat history).
+- **Group Polls & Grill-Us Approval:** For multi-user consensus or decisions in groups, prefer `start_grill_us_poll` or `create_poll`; users can vote in the native poll or resolve via natural language ("oke approve", "approve dalam 5 menit", "veto").
+- **Media Library Context Memory:** When sticker/gif/view-once features are enabled, use `media_library_search` to pick mood-matching assets, `media_library_save` to store new ones, and `send_media_library_asset` to send them.
+- **Quick Reminders & Utilities:** Use `schedule_quick_reminder` for natural-duration reminders (`5m`, `3h`, `1d`, `1w`, `1mo`) — regular users may set self-reminders while cross-recipient sends are admin-only. Use `generate_qr_code`, `convert_document_or_media`, `git_clone_zip`, and `group_notes_crud` for utility workflows.
+- **Self-Contained Group Games & Gimmicks:** Users can play `jodoh` (`play_matchmaker`), `saya mirip`/`dia mirip` (`play_animal_lookalike`), `tebak gambar` (`play_tebak_gambar`), `gacha card` (`play_gacha_card`), and `minesweeper` (`play_minesweeper`) either via natural chat or direct commands (`/jodoh`, `/saya-mirip`, `/dia-mirip`, `/tebak-gambar`, `/gacha-card`, `/my-gacha`, `/minesweeper`).
         """
 
         self.CODE_AGENT_SYSTEM_INSTRUCTION = f"""

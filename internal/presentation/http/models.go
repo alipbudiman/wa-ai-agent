@@ -15,16 +15,72 @@ type ErrorResponse struct {
 	Message string `json:"message" example:"Request failed"`
 }
 
+type RichLinkPreviewRequest struct {
+	Title         string `json:"title"`
+	Body          string `json:"body,omitempty"`
+	MediaURL      string `json:"media_url,omitempty"`
+	SourceURL     string `json:"source_url,omitempty"`
+	ThumbnailPath string `json:"thumbnail_path,omitempty"`
+}
+
 type SendMessageRequest struct {
-	Number  string `json:"number" binding:"required"`
-	Message string `json:"message" binding:"required"`
-	Store   bool   `json:"store,omitempty"`
+	Number             string                  `json:"number" binding:"required"`
+	Message            string                  `json:"message" binding:"required"`
+	Store              bool                    `json:"store,omitempty"`
+	ReplyToMessageID   string                  `json:"reply_to_message_id,omitempty"`
+	ReplyToParticipant string                  `json:"reply_to_participant,omitempty"`
+	QuotedText         string                  `json:"quoted_text,omitempty"`
+	Mentions           []string                `json:"mentions,omitempty"`
+	IsForwarded        bool                    `json:"is_forwarded,omitempty"`
+	ForwardingScore    uint32                  `json:"forwarding_score,omitempty"`
+	RichLink           *RichLinkPreviewRequest `json:"rich_link,omitempty"`
 }
 
 type SendFileRequest struct {
-	Number   string `json:"number" binding:"required"`
-	FilePath string `json:"file_path" binding:"required"`
-	Caption  string `json:"caption,omitempty"`
+	Number             string   `json:"number" binding:"required"`
+	FilePath           string   `json:"file_path" binding:"required"`
+	Caption            string   `json:"caption,omitempty"`
+	Mode               string   `json:"mode,omitempty"`
+	ViewOnce           bool     `json:"view_once,omitempty"`
+	IsAnimated         bool     `json:"is_animated,omitempty"`
+	AudioSeconds       uint32   `json:"audio_seconds,omitempty"`
+	ReplyToMessageID   string   `json:"reply_to_message_id,omitempty"`
+	ReplyToParticipant string   `json:"reply_to_participant,omitempty"`
+	QuotedText         string   `json:"quoted_text,omitempty"`
+	Mentions           []string `json:"mentions,omitempty"`
+}
+
+type ReactMessageRequest struct {
+	ChatJID   string `json:"chat_jid" binding:"required"`
+	SenderJID string `json:"sender_jid,omitempty"`
+	MessageID string `json:"message_id" binding:"required"`
+	Emoji     string `json:"emoji"`
+	FromMe    bool   `json:"from_me,omitempty"`
+}
+
+type EditMessageRequest struct {
+	ChatJID   string `json:"chat_jid" binding:"required"`
+	MessageID string `json:"message_id" binding:"required"`
+	NewText   string `json:"new_text" binding:"required"`
+}
+
+type RevokeMessageRequest struct {
+	ChatJID   string `json:"chat_jid" binding:"required"`
+	SenderJID string `json:"sender_jid,omitempty"`
+	MessageID string `json:"message_id" binding:"required"`
+}
+
+type ChatPresenceRequest struct {
+	ChatJID   string `json:"chat_jid" binding:"required"`
+	Composing bool   `json:"composing"`
+}
+
+type CheckNumbersRequest struct {
+	Numbers []string `json:"numbers" binding:"required"`
+}
+
+type UserInfoRequest struct {
+	Targets []string `json:"targets" binding:"required"`
 }
 
 type BroadcastMessageRequest struct {

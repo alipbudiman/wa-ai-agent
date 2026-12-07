@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Management Group, Chat &amp; Contact — WA AI Agent</title>
+	<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+	<link rel="preconnect" href="https://fonts.googleapis.com" />
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+	<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet" />
+	<style>
+		:root {
+			--color-bg: #090909;
+			--color-panel: #151515;
+			--color-accent: #d4ed31;
+			--color-cyan: #00e5ff;
+			--color-danger: #ff5c5c;
+			--color-text: #f3f5f6;
+			--color-muted: #98a0a8;
+			--color-border: rgba(255, 255, 255, 0.1);
+			--font-sans: "Space Grotesk", system-ui, sans-serif;
+			--font-mono: "JetBrains Mono", monospace;
+		}
+		body {
+			background-color: var(--color-bg);
+			color: var(--color-text);
+			font-family: var(--font-sans);
+			min-height: 100vh;
+			background-image:
+				linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+				linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+				radial-gradient(circle at 14% -8%, rgba(212, 237, 49, 0.14), transparent 34%),
+				radial-gradient(circle at 100% 0%, rgba(0, 229, 255, 0.1), transparent 28%);
+			background-size: 40px 40px, 40px 40px, auto, auto;
+		}
+		.panel {
+			background: linear-gradient(155deg, rgba(26, 26, 26, 0.95), rgba(12, 12, 12, 0.95));
+			border: 1px solid var(--color-border);
+			border-radius: 14px;
+		}
+		.mono-label {
+			font-family: var(--font-mono);
+			font-size: 0.78rem;
+			letter-spacing: 0.08em;
+			text-transform: uppercase;
+			color: var(--color-accent);
+		}
+		.form-control, .form-select {
+			background-color: #101010;
+			border: 1px solid rgba(255, 255, 255, 0.14);
+			color: var(--color-text);
+		}
+		.form-control:focus, .form-select:focus {
+			background-color: #141414;
+			color: var(--color-text);
+			border-color: rgba(212, 237, 49, 0.7);
+			box-shadow: 0 0 0 0.2rem rgba(212, 237, 49, 0.15);
+		}
+		.form-check-input:checked {
+			background-color: var(--color-accent);
+			border-color: var(--color-accent);
+		}
+		.btn-accent {
+			background: rgba(212, 237, 49, 0.16);
+			border: 1px solid rgba(212, 237, 49, 0.7);
+			color: var(--color-accent);
+			font-family: var(--font-mono);
+		}
+		.btn-accent:hover { background: rgba(212, 237, 49, 0.28); color: #fff; }
+		.btn-cyan {
+			background: rgba(0, 229, 255, 0.12);
+			border: 1px solid rgba(0, 229, 255, 0.55);
+			color: var(--color-cyan);
+			font-family: var(--font-mono);
+		}
+		.btn-danger-soft {
+			background: rgba(255, 92, 92, 0.14);
+			border: 1px solid rgba(255, 92, 92, 0.6);
+			color: #ff8a8a;
+			font-family: var(--font-mono);
+		}
+		.nav-pills .nav-link {
+			color: var(--color-muted);
+			font-family: var(--font-mono);
+			border: 1px solid var(--color-border);
+			margin-right: 0.5rem;
+		}
+		.nav-pills .nav-link.active {
+			background: rgba(212, 237, 49, 0.18);
+			border-color: var(--color-accent);
+			color: var(--color-accent);
+		}
+		.group-item {
+			background: rgba(255, 255, 255, 0.03);
+			border: 1px solid var(--color-border);
+			border-radius: 10px;
+			padding: 0.75rem 0.9rem;
+			cursor: pointer;
+			transition: border-color 0.15s ease;
+		}
+		.group-item:hover, .group-item.active {
+			border-color: var(--color-accent);
+			background: rgba(212, 237, 49, 0.08);
+		}
+		.status-toast {
+			position: fixed;
+			top: 20px;
+			right: 20px;
+			z-index: 1200;
+			padding: 0.85rem 1.2rem;
+			border-radius: 10px;
+			background: rgba(18, 22, 24, 0.96);
+			border: 1px solid rgba(212, 237, 49, 0.7);
+			color: var(--color-text);
+			font-family: var(--font-mono);
+			font-size: 0.85rem;
+			display: none;
+		}
+		.scroll-box { max-height: 460px; overflow-y: auto; }
+	</style>
+</head>
+<body>
+	<div id="statusToast" class="status-toast" role="status" aria-live="polite"></div>
+
+	<main class="container-fluid px-3 px-lg-5 py-4">
+		<header class="panel p-3 p-lg-4 mb-4 d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3">
+			<div>
+				<div class="mono-label mb-1">// module 04 • management group, chat &amp; contact</div>
+				<h1 class="h4 mb-1">WhatsApp Group, Chat &amp; Contact Manager</h1>
+				<p class="text-secondary mb-0">Kelola grup &amp; community, leave group, HITL switch (auto/manual), moderasi (anti-link, timeout, anti-unsend, event memory), blocklist, dan chat.</p>
+			</div>
+			<div class="d-flex gap-2">
+				<a href="/" class="btn btn-outline-light font-monospace">&larr; Hub</a>
+				<button id="refreshAllBtn" type="button" class="btn btn-accent">Refresh Data</button>
+			</div>
+		</header>
+
+		<ul class="nav nav-pills mb-4" id="mgmtTabs" role="tablist">
+			<li class="nav-item" role="presentation">
+				<button class="nav-link active" id="groups-tab" data-bs-toggle="pill" data-bs-target="#groupsPane" type="button">Groups &amp; Moderation</button>
+			</li>
+			<li class="nav-item" role="presentation">
+				<button class="nav-link" id="chats-tab" data-bs-toggle="pill" data-bs-target="#chatsPane" type="button">Chats, Contacts &amp; Blocklist</button>
+			</li>
+		</ul>
+
+		<div class="tab-content">
+			<!-- TAB 1: GROUPS & MODERATION -->
+			<div class="tab-pane fade show active" id="groupsPane">
+				<div class="row g-4">
+					<div class="col-12 col-lg-4">
+						<section class="panel p-3 h-100">
+							<div class="d-flex justify-content-between align-items-center mb-2">
+								<span class="mono-label">Joined Groups &amp; Communities</span>
+								<span id="groupCountBadge" class="badge bg-secondary">0</span>
+							</div>
+							<input id="groupSearchInput" type="text" class="form-control form-control-sm mb-3" placeholder="Filter group name or JID..." />
+							<div id="groupListContainer" class="d-flex flex-column gap-2 scroll-box">
+								<div class="text-secondary small">Loading groups...</div>
+							</div>
+
+							<hr class="border-secondary opacity-25 my-3" />
+							<div class="mono-label mb-2">Join Group via Invite Link</div>
+							<div class="input-group input-group-sm">
+								<input id="joinLinkInput" type="text" class="form-control" placeholder="https://chat.whatsapp.com/..." />
+								<button id="joinLinkBtn" type="button" class="btn btn-cyan">Join</button>
+							</div>
+						</section>
+					</div>
+
+					<div class="col-12 col-lg-8">
+						<section class="panel p-4" id="groupDetailPanel">
+							<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+								<div>
+									<div class="mono-label">Selected Group</div>
+									<h2 id="selGroupName" class="h5 mb-0">Select a group from the left list</h2>
+									<div id="selGroupJID" class="small text-secondary font-monospace">-</div>
+								</div>
+								<div class="d-flex gap-2">
+									<button id="getInviteLinkBtn" type="button" class="btn btn-sm btn-cyan" disabled>Invite Link</button>
+									<button id="leaveGroupBtn" type="button" class="btn btn-sm btn-danger-soft" disabled>Leave Group</button>
+								</div>
+							</div>
+
+							<div id="inviteLinkOut" class="small font-monospace text-info mb-3 d-none"></div>
+
+							<div class="row g-3 mb-4">
+								<div class="col-md-6">
+									<label class="form-label small">Group Name</label>
+									<div class="input-group input-group-sm">
+										<input id="editGroupName" type="text" class="form-control" />
+										<button id="saveGroupNameBtn" type="button" class="btn btn-accent">Set</button>
+									</div>
+								</div>
+								<div class="col-md-6">
+									<label class="form-label small">Group Topic / Description</label>
+									<div class="input-group input-group-sm">
+										<input id="editGroupTopic" type="text" class="form-control" />
+										<button id="saveGroupTopicBtn" type="button" class="btn btn-accent">Set</button>
+									</div>
+								</div>
+								<div class="col-md-6">
+									<div class="form-check form-switch">
+										<input class="form-check-input" type="checkbox" id="toggleAnnounce" />
+										<label class="form-check-label small" for="toggleAnnounce">Announce Mode (Only admins send messages)</label>
+									</div>
+								</div>
+								<div class="col-md-6">
+									<div class="form-check form-switch">
+										<input class="form-check-input" type="checkbox" id="toggleLocked" />
+										<label class="form-check-label small" for="toggleLocked">Locked Info (Only admins edit group info)</label>
+									</div>
+								</div>
+							</div>
+
+							<hr class="border-secondary opacity-25" />
+							<div class="mono-label mb-2">Per-Group Policy, Memory &amp; HITL Switch</div>
+							<div class="row g-3 mb-3">
+								<div class="col-md-6">
+									<div class="form-check form-switch mb-2">
+										<input class="form-check-input" type="checkbox" id="polEventMemory" />
+										<label class="form-check-label small" for="polEventMemory">Group Event Memory (Opt-in)</label>
+									</div>
+									<div class="form-check form-switch mb-2">
+										<input class="form-check-input" type="checkbox" id="polAntiUnsend" />
+										<label class="form-check-label small" for="polAntiUnsend">Anti-Unsend Memory (Opt-in)</label>
+									</div>
+									<div class="form-check form-switch mb-2">
+										<input class="form-check-input" type="checkbox" id="polAntiLink" />
+										<label class="form-check-label small" for="polAntiLink">Anti-Link Auto-Revoke (chat.whatsapp.com)</label>
+									</div>
+								</div>
+								<div class="col-md-6">
+									<div class="form-check form-switch mb-2">
+										<input class="form-check-input" type="checkbox" id="polWelcomeMsg" />
+										<label class="form-check-label small" for="polWelcomeMsg">Welcome Message</label>
+									</div>
+									<div class="form-check form-switch mb-2">
+										<input class="form-check-input" type="checkbox" id="polLeaveMsg" />
+										<label class="form-check-label small" for="polLeaveMsg">Leave Message</label>
+									</div>
+									<div class="row g-2 mt-1">
+										<div class="col-6">
+											<label class="form-label small mb-1">Member HITL</label>
+											<select id="polMemberHITL" class="form-select form-select-sm">
+												<option value="">Default Global</option>
+												<option value="manual">Manual (HITL)</option>
+												<option value="auto">Auto Execute</option>
+											</select>
+										</div>
+										<div class="col-6">
+											<label class="form-label small mb-1">Settings HITL</label>
+											<select id="polSettingsHITL" class="form-select form-select-sm">
+												<option value="">Default Global</option>
+												<option value="manual">Manual (HITL)</option>
+												<option value="auto">Auto Execute</option>
+											</select>
+										</div>
+									</div>
+								</div>
+							</div>
+							<button id="savePolicyBtn" type="button" class="btn btn-sm btn-accent mb-4" disabled>Save Group Policy</button>
+
+							<hr class="border-secondary opacity-25" />
+							<div class="mono-label mb-2">Participant Actions &amp; Timeouts</div>
+							<div class="row g-2 mb-3">
+								<div class="col-md-5">
+									<input id="participantTargetInput" type="text" class="form-control form-control-sm" placeholder="Phone/JID (comma separated)" />
+								</div>
+								<div class="col-md-4">
+									<select id="participantActionSelect" class="form-select form-select-sm">
+										<option value="add">Add Member</option>
+										<option value="remove">Kick / Remove</option>
+										<option value="promote">Promote Admin</option>
+										<option value="demote">Demote Admin</option>
+									</select>
+								</div>
+								<div class="col-md-3">
+									<button id="runParticipantBtn" type="button" class="btn btn-sm btn-cyan w-100" disabled>Execute</button>
+								</div>
+							</div>
+
+							<div class="row g-2 mb-3">
+								<div class="col-md-5">
+									<input id="timeoutUserInput" type="text" class="form-control form-control-sm" placeholder="User JID/number to timeout" />
+								</div>
+								<div class="col-md-3">
+									<input id="timeoutDurationInput" type="text" class="form-control form-control-sm" placeholder="Duration (e.g. 10m, 1h)" value="10m" />
+								</div>
+								<div class="col-md-2">
+									<button id="addTimeoutBtn" type="button" class="btn btn-sm btn-danger-soft w-100" disabled>Timeout</button>
+								</div>
+								<div class="col-md-2">
+									<button id="clearTimeoutBtn" type="button" class="btn btn-sm btn-outline-secondary w-100" disabled>Clear All</button>
+								</div>
+							</div>
+
+							<div id="membersTableWrap" class="scroll-box small">
+								<div class="text-secondary">Select a group to view members.</div>
+							</div>
+						</section>
+					</div>
+				</div>
+			</div>
+
+			<!-- TAB 2: CHATS, CONTACTS & BLOCKLIST -->
+			<div class="tab-pane fade" id="chatsPane">
+				<div class="row g-4">
+					<div class="col-12 col-lg-6">
+						<section class="panel p-4 h-100">
+							<div class="mono-label mb-2">Check WhatsApp Number &amp; Profile Lookup</div>
+							<div class="input-group input-group-sm mb-3">
+								<input id="lookupNumberInput" type="text" class="form-control" placeholder="e.g. 6281234567890" />
+								<button id="checkNumberBtn" type="button" class="btn btn-cyan">Check WA</button>
+								<button id="lookupProfileBtn" type="button" class="btn btn-accent">Profile &amp; Pic</button>
+							</div>
+							<pre id="lookupOutput" class="bg-black p-3 rounded border border-secondary small text-light" style="min-height: 120px; white-space: pre-wrap;">Result will appear here...</pre>
+
+							<hr class="border-secondary opacity-25 my-3" />
+							<div class="mono-label mb-2">Chat Actions (Mute / Delete) &amp; Bot Push Name</div>
+							<div class="row g-2 mb-3">
+								<div class="col-md-5"><input id="chatActionTarget" type="text" class="form-control form-control-sm" placeholder="Chat JID or phone" /></div>
+								<div class="col-md-3"><input id="chatMuteDuration" type="text" class="form-control form-control-sm" placeholder="e.g. 8h / forever" value="8h" /></div>
+								<div class="col-md-2"><button id="muteChatBtn" type="button" class="btn btn-sm btn-cyan w-100">Mute</button></div>
+								<div class="col-md-2"><button id="unmuteChatBtn" type="button" class="btn btn-sm btn-outline-light w-100">Unmute</button></div>
+							</div>
+							<div class="mb-3">
+								<button id="deleteChatBtn" type="button" class="btn btn-sm btn-danger-soft">Delete Chat History (AppState)</button>
+							</div>
+							<div class="input-group input-group-sm">
+								<input id="botPushNameInput" type="text" class="form-control" maxlength="25" placeholder="New Bot Push Name (max 25 chars)" />
+								<button id="saveBotNameBtn" type="button" class="btn btn-accent">Update Bot Name</button>
+							</div>
+						</section>
+					</div>
+
+					<div class="col-12 col-lg-6">
+						<section class="panel p-4 h-100">
+							<div class="d-flex justify-content-between align-items-center mb-2">
+								<span class="mono-label">Blocklist Manager</span>
+								<button id="refreshBlocklistBtn" type="button" class="btn btn-sm btn-outline-light">Refresh</button>
+							</div>
+							<div class="input-group input-group-sm mb-3">
+								<input id="blockTargetInput" type="text" class="form-control" placeholder="Number or JID to block..." />
+								<button id="blockBtn" type="button" class="btn btn-danger-soft">Block</button>
+							</div>
+							<div id="blocklistContainer" class="d-flex flex-column gap-2 scroll-box small">
+								<div class="text-secondary">Loading blocklist...</div>
+							</div>
+						</section>
+					</div>
+				</div>
+			</div>
+		</div>
+	</main>
+
+	<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+	<script>
+		const baseURL = "{{ .ManagementBaseURL }}";
+		const toast = document.getElementById("statusToast");
+		let allGroups = [];
+		let selectedGroupJID = "";
+
+		function showToast(msg, isError = false) {
+			toast.textContent = msg;
+			toast.style.borderColor = isError ? "#ff5c5c" : "rgba(212, 237, 49, 0.7)";
+			toast.style.display = "block";
+			clearTimeout(window.__t);
+			window.__t = setTimeout(() => { toast.style.display = "none"; }, 3500);
+		}
+
+		async function apiCall(path, options = {}) {
+			const res = await fetch(baseURL + path, {
+				headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+				...options,
+			});
+			const payload = await res.json();
+			if (!res.ok || !payload.success) {
+				throw new Error(payload.message || "Request failed");
+			}
+			return payload.data;
+		}
+
+		function renderGroups() {
+			const q = (document.getElementById("groupSearchInput").value || "").toLowerCase();
+			const list = allGroups.filter(g => (g.name || "").toLowerCase().includes(q) || (g.jid || "").toLowerCase().includes(q));
+			document.getElementById("groupCountBadge").textContent = list.length;
+			const wrap = document.getElementById("groupListContainer");
+			if (!list.length) {
+				wrap.innerHTML = '<div class="text-secondary small">No groups found.</div>';
+				return;
+			}
+			wrap.innerHTML = "";
+			list.forEach(g => {
+				const el = document.createElement("div");
+				el.className = "group-item" + (g.jid === selectedGroupJID ? " active" : "");
+				el.innerHTML = `
+					<div class="d-flex justify-content-between align-items-center">
+						<strong class="text-truncate">${g.name || "(Unnamed)"}</strong>
+						<span class="badge ${g.bot_is_admin ? "bg-success" : "bg-secondary"}">${g.participant_count}</span>
+					</div>
+					<div class="small text-secondary font-monospace text-truncate">${g.jid}</div>
+					${g.is_community ? '<span class="badge bg-info text-dark mt-1">Community</span>' : ''}
+				`;
+				el.addEventListener("click", () => selectGroup(g.jid));
+				wrap.appendChild(el);
+			});
+		}
+
+		async function loadGroups() {
+			try {
+				allGroups = (await apiCall("/groups")) || [];
+				renderGroups();
+			} catch (e) {
+				showToast("Failed to load groups: " + e.message, true);
+			}
+		}
+
+		async function selectGroup(jid) {
+			selectedGroupJID = jid;
+			renderGroups();
+			try {
+				const data = await apiCall("/group/info/" + encodeURIComponent(jid));
+				const d = data.detail;
+				const p = data.policy;
+				document.getElementById("selGroupName").textContent = d.name || "(Unnamed)";
+				document.getElementById("selGroupJID").textContent = d.jid;
+				document.getElementById("editGroupName").value = d.name || "";
+				document.getElementById("editGroupTopic").value = d.topic || "";
+				document.getElementById("toggleAnnounce").checked = Boolean(d.is_announce);
+				document.getElementById("toggleLocked").checked = Boolean(d.is_locked);
+
+				document.getElementById("polEventMemory").checked = Boolean(p.group_event_memory_enabled);
+				document.getElementById("polAntiUnsend").checked = Boolean(p.anti_unsend_enabled);
+				document.getElementById("polAntiLink").checked = Boolean(p.anti_link_enabled);
+				document.getElementById("polWelcomeMsg").checked = Boolean(p.welcome_msg_enabled);
+				document.getElementById("polLeaveMsg").checked = Boolean(p.leave_msg_enabled);
+				document.getElementById("polMemberHITL").value = p.member_management_hitl || "";
+				document.getElementById("polSettingsHITL").value = p.group_settings_hitl || "";
+
+				["getInviteLinkBtn", "leaveGroupBtn", "savePolicyBtn", "runParticipantBtn", "addTimeoutBtn", "clearTimeoutBtn"].forEach(id => {
+					document.getElementById(id).disabled = false;
+				});
+
+				const members = d.participants || [];
+				const rows = members.map(m => `
+					<tr>
+						<td class="font-monospace">${m.jid}</td>
+						<td>${m.display_name || m.phone_number || "-"}</td>
+						<td>${m.is_super_admin ? '<span class="badge bg-warning text-dark">SuperAdmin</span>' : (m.is_admin ? '<span class="badge bg-info text-dark">Admin</span>' : 'Member')}</td>
+					</tr>
+				`).join("");
+				document.getElementById("membersTableWrap").innerHTML = `
+					<table class="table table-dark table-sm table-striped mb-0">
+						<thead><tr><th>JID</th><th>Name</th><th>Role</th></tr></thead>
+						<tbody>${rows}</tbody>
+					</table>
+				`;
+			} catch (e) {
+				showToast("Failed to load group detail: " + e.message, true);
+			}
+		}
+
+		async function loadBlocklist() {
+			try {
+				const list = (await apiCall("/contact/blocklist")) || [];
+				const wrap = document.getElementById("blocklistContainer");
+				if (!list.length) {
+					wrap.innerHTML = '<div class="text-secondary">No blocked contacts.</div>';
+					return;
+				}
+				wrap.innerHTML = "";
+				list.forEach(jid => {
+					const row = document.createElement("div");
+					row.className = "d-flex justify-content-between align-items-center p-2 border border-secondary rounded";
+					row.innerHTML = `<span class="font-monospace">${jid}</span><button class="btn btn-sm btn-outline-light">Unblock</button>`;
+					row.querySelector("button").addEventListener("click", async () => {
+						try {
+							await apiCall("/contact/unblock", { method: "POST", body: JSON.stringify({ target: jid }) });
+							showToast("Unblocked " + jid);
+							loadBlocklist();
+						} catch (e) { showToast(e.message, true); }
+					});
+					wrap.appendChild(row);
+				});
+			} catch (e) {
+				showToast("Blocklist error: " + e.message, true);
+			}
+		}
+
+		document.getElementById("groupSearchInput").addEventListener("input", renderGroups);
+		document.getElementById("refreshAllBtn").addEventListener("click", () => { loadGroups(); loadBlocklist(); });
+		document.getElementById("refreshBlocklistBtn").addEventListener("click", loadBlocklist);
+
+		document.getElementById("joinLinkBtn").addEventListener("click", async () => {
+			const link = document.getElementById("joinLinkInput").value.trim();
+			if (!link) return;
+			try {
+				const res = await apiCall("/group/join", { method: "POST", body: JSON.stringify({ link }) });
+				showToast("Joined group: " + res.group_jid);
+				document.getElementById("joinLinkInput").value = "";
+				loadGroups();
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("leaveGroupBtn").addEventListener("click", async () => {
+			if (!selectedGroupJID || !confirm("Leave group " + selectedGroupJID + "?")) return;
+			try {
+				await apiCall("/group/leave", { method: "POST", body: JSON.stringify({ group_jid: selectedGroupJID }) });
+				showToast("Left group " + selectedGroupJID);
+				selectedGroupJID = "";
+				loadGroups();
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("getInviteLinkBtn").addEventListener("click", async () => {
+			if (!selectedGroupJID) return;
+			try {
+				const data = await apiCall("/group/invite-link", { method: "POST", body: JSON.stringify({ group_jid: selectedGroupJID, reset: false }) });
+				const out = document.getElementById("inviteLinkOut");
+				out.textContent = "Invite Link: " + data.link;
+				out.classList.remove("d-none");
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("saveGroupNameBtn").addEventListener("click", async () => {
+			if (!selectedGroupJID) return;
+			try {
+				await apiCall("/group/settings", { method: "PATCH", body: JSON.stringify({ group_jid: selectedGroupJID, name: document.getElementById("editGroupName").value }) });
+				showToast("Group name updated");
+				loadGroups();
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("saveGroupTopicBtn").addEventListener("click", async () => {
+			if (!selectedGroupJID) return;
+			try {
+				await apiCall("/group/settings", { method: "PATCH", body: JSON.stringify({ group_jid: selectedGroupJID, topic: document.getElementById("editGroupTopic").value }) });
+				showToast("Group topic updated");
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("toggleAnnounce").addEventListener("change", async (e) => {
+			if (!selectedGroupJID) return;
+			try {
+				await apiCall("/group/settings", { method: "PATCH", body: JSON.stringify({ group_jid: selectedGroupJID, announce: e.target.checked }) });
+				showToast("Announce mode updated");
+			} catch (err) { showToast(err.message, true); }
+		});
+
+		document.getElementById("toggleLocked").addEventListener("change", async (e) => {
+			if (!selectedGroupJID) return;
+			try {
+				await apiCall("/group/settings", { method: "PATCH", body: JSON.stringify({ group_jid: selectedGroupJID, locked: e.target.checked }) });
+				showToast("Lock mode updated");
+			} catch (err) { showToast(err.message, true); }
+		});
+
+		document.getElementById("savePolicyBtn").addEventListener("click", async () => {
+			if (!selectedGroupJID) return;
+			try {
+				await apiCall("/group/policy/" + encodeURIComponent(selectedGroupJID), {
+					method: "PUT",
+					body: JSON.stringify({
+						group_event_memory_enabled: document.getElementById("polEventMemory").checked,
+						anti_unsend_enabled: document.getElementById("polAntiUnsend").checked,
+						anti_link_enabled: document.getElementById("polAntiLink").checked,
+						welcome_msg_enabled: document.getElementById("polWelcomeMsg").checked,
+						leave_msg_enabled: document.getElementById("polLeaveMsg").checked,
+						member_management_hitl: document.getElementById("polMemberHITL").value,
+						group_settings_hitl: document.getElementById("polSettingsHITL").value,
+					}),
+				});
+				showToast("Group policy saved");
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("runParticipantBtn").addEventListener("click", async () => {
+			if (!selectedGroupJID) return;
+			const targets = document.getElementById("participantTargetInput").value.split(",").map(s => s.trim()).filter(Boolean);
+			const action = document.getElementById("participantActionSelect").value;
+			if (!targets.length) return;
+			try {
+				await apiCall("/group/participants", { method: "POST", body: JSON.stringify({ group_jid: selectedGroupJID, targets, action }) });
+				showToast("Participant action succeeded: " + action);
+				selectGroup(selectedGroupJID);
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("addTimeoutBtn").addEventListener("click", async () => {
+			if (!selectedGroupJID) return;
+			const user_jid = document.getElementById("timeoutUserInput").value.trim();
+			const duration = document.getElementById("timeoutDurationInput").value.trim() || "10m";
+			if (!user_jid) return;
+			try {
+				await apiCall("/group/timeout", { method: "POST", body: JSON.stringify({ group_jid: selectedGroupJID, user_jid, duration }) });
+				showToast("Timeout applied to " + user_jid);
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("clearTimeoutBtn").addEventListener("click", async () => {
+			if (!selectedGroupJID) return;
+			try {
+				await apiCall("/group/timeout", { method: "DELETE", body: JSON.stringify({ group_jid: selectedGroupJID, user_jid: "all" }) });
+				showToast("All timeouts cleared");
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("checkNumberBtn").addEventListener("click", async () => {
+			const raw = document.getElementById("lookupNumberInput").value.trim();
+			if (!raw) return;
+			try {
+				const data = await apiCall("/contact/check", { method: "POST", body: JSON.stringify({ numbers: raw.split(",").map(s => s.trim()).filter(Boolean) }) });
+				document.getElementById("lookupOutput").textContent = JSON.stringify(data, null, 2);
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("lookupProfileBtn").addEventListener("click", async () => {
+			const raw = document.getElementById("lookupNumberInput").value.trim();
+			if (!raw) return;
+			try {
+				const [info, pic] = await Promise.allSettled([
+					apiCall("/contact/user-info", { method: "POST", body: JSON.stringify({ targets: [raw] }) }),
+					apiCall("/contact/picture/" + encodeURIComponent(raw)),
+				]);
+				document.getElementById("lookupOutput").textContent = JSON.stringify({
+					user_info: info.status === "fulfilled" ? info.value : info.reason.message,
+					profile_picture: pic.status === "fulfilled" ? pic.value : pic.reason.message,
+				}, null, 2);
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("blockBtn").addEventListener("click", async () => {
+			const target = document.getElementById("blockTargetInput").value.trim();
+			if (!target) return;
+			try {
+				await apiCall("/contact/block", { method: "POST", body: JSON.stringify({ target }) });
+				showToast("Blocked " + target);
+				document.getElementById("blockTargetInput").value = "";
+				loadBlocklist();
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("muteChatBtn").addEventListener("click", async () => {
+			const chat_jid = document.getElementById("chatActionTarget").value.trim();
+			const duration = document.getElementById("chatMuteDuration").value.trim();
+			if (!chat_jid) return;
+			try {
+				await apiCall("/chat/mute", { method: "POST", body: JSON.stringify({ chat_jid, mute: true, duration }) });
+				showToast("Muted chat " + chat_jid);
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("unmuteChatBtn").addEventListener("click", async () => {
+			const chat_jid = document.getElementById("chatActionTarget").value.trim();
+			if (!chat_jid) return;
+			try {
+				await apiCall("/chat/mute", { method: "POST", body: JSON.stringify({ chat_jid, mute: false }) });
+				showToast("Unmuted chat " + chat_jid);
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("deleteChatBtn").addEventListener("click", async () => {
+			const chat_jid = document.getElementById("chatActionTarget").value.trim();
+			if (!chat_jid || !confirm("Delete chat " + chat_jid + "?")) return;
+			try {
+				await apiCall("/chat/delete", { method: "POST", body: JSON.stringify({ chat_jid }) });
+				showToast("Deleted chat " + chat_jid);
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		document.getElementById("saveBotNameBtn").addEventListener("click", async () => {
+			const name = document.getElementById("botPushNameInput").value.trim();
+			if (!name) return;
+			try {
+				await apiCall("/bot/profile-name", { method: "PUT", body: JSON.stringify({ name }) });
+				showToast("Bot push name updated to " + name);
+			} catch (e) { showToast(e.message, true); }
+		});
+
+		loadGroups();
+		loadBlocklist();
+	</script>
+</body>
+</html>

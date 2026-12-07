@@ -12,9 +12,18 @@ from urllib.parse import quote, urlparse
 import requests
 from backend.application.ai.tools.models import (
     BroadcastToAdminsInput,
+    CheckWhatsAppNumbersInput,
+    EditMessageInput,
+    ForwardMessageInput,
+    GetProfilePictureInput,
+    GetUserDetailInput,
     GetUserInformationResponse,
+    ReactToMessageInput,
+    RevokeMessageInput,
+    SendFileInput,
     SendMessageInput,
-    SendMessageResponse
+    SendMessageResponse,
+    SendRichLinkInput,
 )
 from backend.application.ai.tools.parse import ParseTool
 from backend.application.ai.tools.dbaccess import DBAcess
@@ -88,6 +97,13 @@ class WhatsAppIntegration:
         message: str,
         sender: str | None = None,
         hitl: bool = True,
+        reply_to_message_id: str | None = None,
+        reply_to_participant: str | None = None,
+        quoted_text: str | None = None,
+        mentions: list[str] | None = None,
+        is_forwarded: bool = False,
+        forwarding_score: int = 0,
+        rich_link: dict | None = None,
     ) -> SendMessageResponse:
         """send message to a whatsapp user"""
         
@@ -185,9 +201,25 @@ class WhatsAppIntegration:
                     on_hold=True,
                 )
                 
+            body: dict = {"number": number, "message": message}
+            if reply_to_message_id:
+                body["reply_to_message_id"] = reply_to_message_id.strip()
+            if reply_to_participant:
+                body["reply_to_participant"] = reply_to_participant.strip()
+            if quoted_text:
+                body["quoted_text"] = quoted_text.strip()
+            if mentions:
+                body["mentions"] = [str(m).strip() for m in mentions if str(m).strip()]
+            if is_forwarded:
+                body["is_forwarded"] = True
+                if forwarding_score and forwarding_score > 0:
+                    body["forwarding_score"] = int(forwarding_score)
+            if rich_link:
+                body["rich_link"] = rich_link
+
             response = requests.post(
                 f"{self.__get_self_url()}message/send",
-                json={"number": number, "message": message},
+                json=body,
                 timeout=120,
             )
             response.raise_for_status()
@@ -198,7 +230,22 @@ class WhatsAppIntegration:
             payload.setdefault("data", None)
             payload.setdefault("status", "sent" if payload.get("success") else "failed")
             payload.setdefault("on_hold", False)
-            return SendMessageResponse(**payload)
+            res_obj = SendMessageResponse(**payload)
+
+            # Non-blocking expressive reaction subprocess on outbound messages when enabled.
+            if res_obj.success and isinstance(res_obj.data, dict) and res_obj.data.get("message_id"):
+                try:
+                    from backend.application.ai.helper.reaction_subprocess import ReactionSubprocess
+                    ReactionSubprocess(wa_integration=self).schedule_reaction(
+                        chat_jid=number,
+                        message_id=str(res_obj.data["message_id"]),
+                        text=message,
+                        direction="output",
+                        from_me=True,
+                    )
+                except Exception:
+                    pass
+            return res_obj
         except (requests.exceptions.RequestException, ValueError) as e:
             logger.error("Error sending message to '%s': %s", number, e)
             return SendMessageResponse(
@@ -220,8 +267,24 @@ class WhatsAppIntegration:
     
     def send_message(self, sender: str, hitl: bool = True):
         """Send a message to a WhatsApp user and return a normalized success/failure response."""
-        def _send(number: str, message: str) -> SendMessageResponse:
-            return self.request_send_message(number, message, sender, hitl=hitl)
+        def _send(
+            number: str,
+            message: str,
+            reply_to_message_id: str | None = None,
+            reply_to_participant: str | None = None,
+            quoted_text: str | None = None,
+            mentions: list[str] | None = None,
+        ) -> SendMessageResponse:
+            return self.request_send_message(
+                number,
+                message,
+                sender,
+                hitl=hitl,
+                reply_to_message_id=reply_to_message_id,
+                reply_to_participant=reply_to_participant,
+                quoted_text=quoted_text,
+                mentions=mentions,
+            )
 
         hitl_note = (
             "Interpret tool response status carefully: status='on_hold' means message has NOT "
@@ -258,12 +321,47 @@ class WhatsAppIntegration:
         sender: str | None = None,
         allow_url: bool = False,
         hitl: bool = True,
+        mode: str = "auto",
+        view_once: bool = False,
+        is_animated: bool = False,
+        audio_seconds: int | None = None,
+        reply_to_message_id: str | None = None,
+        reply_to_participant: str | None = None,
+        mentions: list[str] | None = None,
     ) -> SendMessageResponse:
         """send file to a whatsapp user"""
         number = (number or "").strip()
         file_path = _clean_file_path_or_url(file_path)
         caption = (caption or "").strip()
         sender = (sender or "").strip()
+        mode = (mode or "auto").strip().lower()
+
+        # Enforce Bot Configuration feature flags (default OFF) for Sticker, GIF, and View-Once.
+        behavior_cfg = self.config.get_bot_behavior_config()
+        if mode == "sticker" and not behavior_cfg.sticker_feature_enabled:
+            return SendMessageResponse(
+                success=False,
+                message="Sticker feature is currently disabled (default OFF). Enable it via Dashboard #12 (Bot Configuration) or command `/sticker-mode on`.",
+                data=None,
+                status="failed",
+                on_hold=False,
+            )
+        if mode == "gif" and not behavior_cfg.gif_feature_enabled:
+            return SendMessageResponse(
+                success=False,
+                message="GIF playback feature is currently disabled (default OFF). Enable it via Dashboard #12 (Bot Configuration) or command `/gif-mode on`.",
+                data=None,
+                status="failed",
+                on_hold=False,
+            )
+        if view_once and not behavior_cfg.view_once_feature_enabled:
+            return SendMessageResponse(
+                success=False,
+                message="View-Once media feature is currently disabled (default OFF). Enable it via Dashboard #12 (Bot Configuration) or command `/viewonce-mode on`.",
+                data=None,
+                status="failed",
+                on_hold=False,
+            )
 
         if not file_path:
             return SendMessageResponse(
@@ -387,9 +485,26 @@ class WhatsAppIntegration:
                     on_hold=True,
                 )
             
+            file_payload: dict = {
+                "number": number,
+                "file_path": file_path,
+                "caption": caption,
+                "mode": mode,
+                "view_once": bool(view_once),
+                "is_animated": bool(is_animated),
+            }
+            if audio_seconds and audio_seconds > 0:
+                file_payload["audio_seconds"] = int(audio_seconds)
+            if reply_to_message_id:
+                file_payload["reply_to_message_id"] = reply_to_message_id.strip()
+            if reply_to_participant:
+                file_payload["reply_to_participant"] = reply_to_participant.strip()
+            if mentions:
+                file_payload["mentions"] = [str(m).strip() for m in mentions if str(m).strip()]
+
             response = requests.post(
                 f"{self.__get_self_url()}message/send-file",
-                json={"number": number, "file_path": file_path, "caption": caption},
+                json=file_payload,
                 timeout=120,
             )
             response.raise_for_status()
@@ -413,8 +528,32 @@ class WhatsAppIntegration:
     
     def send_file(self, sender: str, hitl: bool = True):
         """Send a file to a WhatsApp user and return a normalized success/failure response."""
-        def _send(number: str, file_path: str, caption: str | None = None) -> SendMessageResponse:
-            return self.request_send_file(number, file_path, caption, sender, hitl=hitl)
+        def _send(
+            number: str,
+            file_path: str,
+            caption: str | None = None,
+            mode: str = "auto",
+            view_once: bool = False,
+            is_animated: bool = False,
+            audio_seconds: int | None = None,
+            reply_to_message_id: str | None = None,
+            reply_to_participant: str | None = None,
+            mentions: list[str] | None = None,
+        ) -> SendMessageResponse:
+            return self.request_send_file(
+                number,
+                file_path,
+                caption,
+                sender,
+                hitl=hitl,
+                mode=mode,
+                view_once=view_once,
+                is_animated=is_animated,
+                audio_seconds=audio_seconds,
+                reply_to_message_id=reply_to_message_id,
+                reply_to_participant=reply_to_participant,
+                mentions=mentions,
+            )
 
         hitl_note = (
             "Interpret tool response status: status='on_hold' means file on hold status and waiting for user confirmation to send."
@@ -691,5 +830,264 @@ class WhatsAppIntegration:
                 "The tool disables future AI replies for this client so an admin can handle the conversation."
             ),
             args_schema=BroadcastToAdminsInput
+        )
+
+    # ------------------------------------------------------------------
+    # Phase 1 WhatsApp Rich Primitives & Lookup Tools
+    # ------------------------------------------------------------------
+
+    def request_react_to_message(
+        self,
+        chat_jid: str,
+        message_id: str,
+        emoji: str,
+        sender_jid: str | None = None,
+        from_me: bool = False,
+    ) -> dict:
+        try:
+            chat_jid = self.parse_tool.parse_phone_number(chat_jid)
+        except ValueError as e:
+            return {"success": False, "message": str(e), "data": None}
+        try:
+            resp = requests.post(
+                f"{self.__get_self_url()}message/react",
+                json={
+                    "chat_jid": chat_jid,
+                    "sender_jid": (sender_jid or "").strip(),
+                    "message_id": (message_id or "").strip(),
+                    "emoji": (emoji or "").strip(),
+                    "from_me": bool(from_me),
+                },
+                timeout=60,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            logger.error("Error reacting to message '%s': %s", message_id, e)
+            return {"success": False, "message": f"failed to react: {e}", "data": None}
+
+    def react_to_message(self):
+        return StructuredTool.from_function(
+            func=self.request_react_to_message,
+            name="react_to_message",
+            description=(
+                "Add or remove an emoji reaction on a specific WhatsApp message. "
+                "Pass emoji='remove' or '' to remove an existing reaction."
+            ),
+            args_schema=ReactToMessageInput,
+        )
+
+    def request_edit_message(self, chat_jid: str, message_id: str, new_text: str) -> dict:
+        try:
+            chat_jid = self.parse_tool.parse_phone_number(chat_jid)
+        except ValueError as e:
+            return {"success": False, "message": str(e), "data": None}
+        try:
+            resp = requests.post(
+                f"{self.__get_self_url()}message/edit",
+                json={
+                    "chat_jid": chat_jid,
+                    "message_id": (message_id or "").strip(),
+                    "new_text": (new_text or "").strip(),
+                },
+                timeout=60,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            logger.error("Error editing message '%s': %s", message_id, e)
+            return {"success": False, "message": f"failed to edit message: {e}", "data": None}
+
+    def edit_message(self):
+        return StructuredTool.from_function(
+            func=self.request_edit_message,
+            name="edit_message",
+            description=(
+                "Edit a WhatsApp message previously sent by the bot using its message_id. "
+                "Useful for updating progress messages or correcting a typo in place."
+            ),
+            args_schema=EditMessageInput,
+        )
+
+    def request_revoke_message(
+        self,
+        chat_jid: str,
+        message_id: str,
+        sender_jid: str | None = None,
+    ) -> dict:
+        try:
+            chat_jid = self.parse_tool.parse_phone_number(chat_jid)
+        except ValueError as e:
+            return {"success": False, "message": str(e), "data": None}
+        try:
+            resp = requests.post(
+                f"{self.__get_self_url()}message/revoke",
+                json={
+                    "chat_jid": chat_jid,
+                    "sender_jid": (sender_jid or "").strip(),
+                    "message_id": (message_id or "").strip(),
+                },
+                timeout=60,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            logger.error("Error revoking message '%s': %s", message_id, e)
+            return {"success": False, "message": f"failed to revoke message: {e}", "data": None}
+
+    def revoke_message(self):
+        return StructuredTool.from_function(
+            func=self.request_revoke_message,
+            name="revoke_message",
+            description=(
+                "Unsend/revoke a WhatsApp message using its message_id. "
+                "When a user replies to one of the bot's messages asking to delete/unsend it, "
+                "use the quoted message's stanza/message ID with sender_jid=None to unsend the bot's message."
+            ),
+            args_schema=RevokeMessageInput,
+        )
+
+    def request_check_whatsapp_numbers(self, numbers: list[str]) -> dict:
+        try:
+            resp = requests.post(
+                f"{self.__get_self_url()}contact/check",
+                json={"numbers": [str(n).strip() for n in numbers if str(n).strip()]},
+                timeout=60,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            logger.error("Error checking WhatsApp numbers: %s", e)
+            return {"success": False, "message": f"failed to check numbers: {e}", "data": None}
+
+    def check_whatsapp_numbers(self):
+        return StructuredTool.from_function(
+            func=self.request_check_whatsapp_numbers,
+            name="check_whatsapp_numbers",
+            description=(
+                "Verify whether one or more phone numbers are registered on WhatsApp and get their canonical JIDs."
+            ),
+            args_schema=CheckWhatsAppNumbersInput,
+        )
+
+    def request_get_profile_picture(self, target: str, preview: bool = False) -> dict:
+        try:
+            normalized = self.parse_tool.parse_phone_number(target)
+        except ValueError as e:
+            return {"success": False, "message": str(e), "data": None}
+        try:
+            resp = requests.get(
+                f"{self.__get_self_url()}contact/picture/{quote(normalized, safe='')}",
+                params={"preview": "true" if preview else "false"},
+                timeout=60,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            logger.error("Error fetching profile picture for '%s': %s", target, e)
+            return {"success": False, "message": f"failed to get profile picture: {e}", "data": None}
+
+    def get_profile_picture(self):
+        return StructuredTool.from_function(
+            func=self.request_get_profile_picture,
+            name="get_profile_picture",
+            description=(
+                "Fetch the WhatsApp profile picture URL/info for a user phone number, JID, or group JID."
+            ),
+            args_schema=GetProfilePictureInput,
+        )
+
+    def request_get_user_detail(self, targets: list[str]) -> dict:
+        cleaned = []
+        for t in targets:
+            try:
+                cleaned.append(self.parse_tool.parse_phone_number(str(t)))
+            except ValueError:
+                if str(t).strip():
+                    cleaned.append(str(t).strip())
+        try:
+            resp = requests.post(
+                f"{self.__get_self_url()}contact/user-info",
+                json={"targets": cleaned},
+                timeout=60,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            logger.error("Error fetching server user info: %s", e)
+            return {"success": False, "message": f"failed to get user detail: {e}", "data": None}
+
+    def get_user_detail(self):
+        return StructuredTool.from_function(
+            func=self.request_get_user_detail,
+            name="get_user_detail",
+            description=(
+                "Fetch live server-side WhatsApp profile details (about/status, verified business name, picture ID, device count) for one or more numbers/JIDs."
+            ),
+            args_schema=GetUserDetailInput,
+        )
+
+    def forward_message(self, sender: str, hitl: bool = True):
+        def _forward(number: str, message: str, forwarding_score: int = 1) -> SendMessageResponse:
+            return self.request_send_message(
+                number=number,
+                message=message,
+                sender=sender,
+                hitl=hitl,
+                is_forwarded=True,
+                forwarding_score=forwarding_score,
+            )
+
+        return StructuredTool.from_function(
+            func=_forward,
+            name="forward_message",
+            description=(
+                "Send a WhatsApp message with the native 'Forwarded' flag enabled. "
+                "ONLY use this tool when the user EXPLICITLY asks to forward or relay a message "
+                "(e.g., 'tolong teruskan pesan ini ke...', 'forward this to...'). "
+                "Do not use for ordinary replies or normal send_message calls."
+            ),
+            args_schema=ForwardMessageInput,
+        )
+
+    def send_rich_link_message(self, sender: str, hitl: bool = True):
+        def _send_rich(
+            number: str,
+            message: str,
+            title: str,
+            source_url: str,
+            body: str | None = None,
+            media_url: str | None = None,
+            thumbnail_path: str | None = None,
+            mentions: list[str] | None = None,
+        ) -> SendMessageResponse:
+            resolved_thumb = ""
+            if thumbnail_path:
+                playground_root = str(Path(BASE_DIR, "playground").resolve())
+                cand = str(Path(thumbnail_path).resolve())
+                if cand.startswith(playground_root) and Path(cand).is_file():
+                    resolved_thumb = cand
+            return self.request_send_message(
+                number=number,
+                message=message,
+                sender=sender,
+                hitl=hitl,
+                mentions=mentions,
+                rich_link={
+                    "title": title,
+                    "body": body or "",
+                    "source_url": source_url,
+                    "media_url": media_url or source_url,
+                    "thumbnail_path": resolved_thumb,
+                },
+            )
+
+        return StructuredTool.from_function(
+            func=_send_rich,
+            name="send_rich_link_message",
+            description=(
+                "Send a WhatsApp message with a rich ExternalAdReply preview card (title, body, clickable URL, and optional thumbnail inside playground/)."
+            ),
+            args_schema=SendRichLinkInput,
         )
     
