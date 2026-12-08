@@ -7,6 +7,8 @@ annotated-types==0.7.0
 anthropic==0.100.0
 anyio==4.13.0
 attrs==26.1.0
+# Pin av<16 for faster-whisper==1.2.1 compatibility (PyAV 19.x dropped metadata_errors kwarg)
+av==15.1.0
 backoff==2.2.1
 beautifulsoup4==4.14.3
 bubus==1.5.6

@@ -47,6 +47,8 @@ type chatAgentRequest struct {
 	LogLevel     ports.LogLevel `json:"log_level"`
 	GroupID      string         `json:"group_id,omitempty"`
 	ReplyContent string         `json:"reply_content,omitempty"`
+	MessageID    string         `json:"message_id,omitempty"`
+	SenderJID    string         `json:"sender_jid,omitempty"`
 }
 
 type chatAgentResponse struct {
@@ -208,6 +210,13 @@ func (o *BrainAPI) ChatCompletion(ctx context.Context, messages []openai.ChatCom
 		return "", errMessagesRequired
 	}
 
+	msgID := ""
+	senderJID := ""
+	if len(messages) > 0 {
+		msgID = strings.TrimSpace(messages[0].Name)
+		senderJID = strings.TrimSpace(messages[0].ToolCallID)
+	}
+
 	payload, err := json.Marshal(chatAgentRequest{
 		Message:      extractPrompt(messages),
 		Number:       number,
@@ -215,6 +224,8 @@ func (o *BrainAPI) ChatCompletion(ctx context.Context, messages []openai.ChatCom
 		LogLevel:     log_level,
 		GroupID:      extractGroupID(messages),
 		ReplyContent: extractReplyMessage(messages),
+		MessageID:    msgID,
+		SenderJID:    senderJID,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal chat request: %w", err)

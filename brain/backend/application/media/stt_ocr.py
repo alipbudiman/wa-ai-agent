@@ -15,10 +15,12 @@ import base64
 import logging
 import mimetypes
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import requests
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import StructuredTool
@@ -68,11 +70,45 @@ class MediaProcessingService:
     # Audio-to-Text (STT)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _decode_audio_to_float32_pcm(audio_path: Path) -> Optional[np.ndarray]:
+        """Decode any audio format (WhatsApp OGG/Opus, MP3, M4A, WAV) to 16kHz mono float32 PCM via ffmpeg.
+
+        Passing a numpy array directly to faster-whisper bypasses PyAV's `av.open(..., metadata_errors="ignore")`,
+        making transcription immune to PyAV 19.x breaking changes.
+        """
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            return None
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-nostdin",
+                "-threads", "0",
+                "-i", str(audio_path),
+                "-f", "f32le",
+                "-ac", "1",
+                "-acodec", "pcm_f32le",
+                "-ar", "16000",
+                "pipe:1",
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            err_tail = (proc.stderr or b"").decode("utf-8", errors="ignore")[-300:]
+            logger.warning("ffmpeg audio decode failed for %s: %s", audio_path, err_tail)
+            return None
+        return np.frombuffer(proc.stdout, dtype=np.float32)
+
     def _transcribe_local(self, audio_path: Path, language: str | None = None) -> tuple[str, str]:
         # 1) Try faster-whisper Python package
+        fw_installed = False
+        fw_error: Exception | None = None
         try:
             from faster_whisper import WhisperModel  # type: ignore
 
+            fw_installed = True
             if MediaProcessingService._whisper_model is None:
                 model_size = os.getenv("LOCAL_WHISPER_MODEL", "base")
                 MediaProcessingService._whisper_model = WhisperModel(
@@ -80,17 +116,31 @@ class MediaProcessingService:
                     device=os.getenv("LOCAL_WHISPER_DEVICE", "cpu"),
                     compute_type=os.getenv("LOCAL_WHISPER_COMPUTE", "int8"),
                 )
+            audio_input = self._decode_audio_to_float32_pcm(audio_path)
+            if audio_input is None:
+                audio_input = str(audio_path)
+
             segments, _ = MediaProcessingService._whisper_model.transcribe(
-                str(audio_path),
+                audio_input,
                 language=language or None,
                 vad_filter=True,
             )
             text = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+            if not text:
+                # Retry without VAD in case a short/quiet WhatsApp voice note was filtered out.
+                segments, _ = MediaProcessingService._whisper_model.transcribe(
+                    audio_input,
+                    language=language or None,
+                    vad_filter=False,
+                )
+                text = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
             if text:
                 return text, "local:faster-whisper"
+            return "[No speech detected in audio]", "local:faster-whisper"
         except ImportError:
             logger.debug("faster-whisper not installed; checking local whisper CLI fallback")
         except Exception as exc:
+            fw_error = exc
             logger.warning("faster-whisper transcription failed: %s", exc)
 
         # 2) Fallback: whisper CLI if available in PATH
@@ -107,6 +157,9 @@ class MediaProcessingService:
                     return text, "local:whisper-cli"
         except Exception as exc:
             logger.debug("whisper CLI fallback unavailable: %s", exc)
+
+        if fw_installed and fw_error is not None:
+            raise RuntimeError(f"Local faster-whisper transcription error: {fw_error}")
 
         raise RuntimeError(
             "Local STT engine unavailable. Install `faster-whisper` (pip install faster-whisper) "
@@ -138,26 +191,29 @@ class MediaProcessingService:
         except Exception as exc:
             logger.warning("OpenAI Whisper API failed: %s", exc)
 
-        # 2) Try Google Gemini multimodal audio transcription if configured
+        # 2) Try Google Gemini multimodal audio transcription directly via google-genai SDK
         try:
             google_cfg = self.config.get_google_config()
             if google_cfg and (google_cfg.api_key or "").strip():
+                from google import genai  # type: ignore
+                from google.genai import types as genai_types  # type: ignore
+
                 mime_type = mimetypes.guess_type(str(audio_path))[0] or "audio/ogg"
-                b64_data = base64.b64encode(audio_path.read_bytes()).decode("ascii")
-                llm = self.ai.LLM(temperature=0.0, reasoning=False)
+                client = genai.Client(api_key=google_cfg.api_key.strip())
+                model_name = (google_cfg.model or "").strip() or os.getenv("GEMINI_STT_MODEL", "gemini-2.5-flash")
                 prompt = "Transcribe this audio verbatim. Return only the spoken text without commentary."
                 if language:
                     prompt += f" Primary language hint: {language}."
-                msg = HumanMessage(
-                    content=[
-                        {"type": "text", "text": prompt},
-                        {"type": "media", "mime_type": mime_type, "data": b64_data},
-                    ]
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=[
+                        prompt,
+                        genai_types.Part.from_bytes(data=audio_path.read_bytes(), mime_type=mime_type),
+                    ],
                 )
-                out = llm.invoke([msg])
-                text = str(getattr(out, "content", "") or "").strip()
+                text = str(getattr(resp, "text", "") or "").strip()
                 if text:
-                    return text, "api:gemini-audio"
+                    return text, f"api:gemini-audio({model_name})"
         except Exception as exc:
             logger.warning("Gemini Audio API failed: %s", exc)
 

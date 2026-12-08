@@ -271,12 +271,15 @@ class GroupGamesEngine:
         if not group_jid.endswith("@g.us"):
             return []
         try:
-            resp = requests.get(f"{self.go_base_url}/v1/group/info/{group_jid}", timeout=10)
+            from urllib.parse import quote
+
+            resp = requests.get(f"{self.go_base_url}/v1/group/info/{quote(group_jid, safe='')}", timeout=10)
             if resp.status_code != 200:
                 return []
-            data = resp.json()
-            group = data.get("group") or data
-            participants = group.get("participants") or []
+            payload = resp.json()
+            data_obj = payload.get("data") if isinstance(payload, dict) else None
+            detail = (data_obj.get("detail") if isinstance(data_obj, dict) else None) or payload.get("group") or payload
+            participants = detail.get("participants") or []
             jids = []
             for p in participants:
                 j = p.get("jid") if isinstance(p, dict) else str(p)
@@ -291,10 +294,17 @@ class GroupGamesEngine:
         """Try fetching WhatsApp profile photo via Go API; fallback to crisp local monogram tile."""
         if target_jid:
             try:
-                resp = requests.get(f"{self.go_base_url}/v1/contact/picture/{target_jid}", timeout=6)
+                from urllib.parse import quote
+
+                resp = requests.get(f"{self.go_base_url}/v1/contact/picture/{quote(target_jid, safe='')}", timeout=6)
                 if resp.status_code == 200:
                     payload = resp.json()
-                    url = payload.get("url") or (payload.get("picture") or {}).get("url")
+                    data_obj = payload.get("data") if isinstance(payload, dict) else None
+                    url = (
+                        (data_obj.get("url") if isinstance(data_obj, dict) else None)
+                        or payload.get("url")
+                        or (payload.get("picture") or {}).get("url")
+                    )
                     if url:
                         img_resp = requests.get(url, timeout=8)
                         if img_resp.status_code == 200 and img_resp.content:

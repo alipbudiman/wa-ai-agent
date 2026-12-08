@@ -91,6 +91,7 @@ services:
       - claude_data:/app/.claude
       - playground_data:/app/playground
       - document_data:/app/uploads/documents
+      - hf_cache_data:/root/.cache/huggingface
 
   wa-agent:
     build:
@@ -137,3 +138,4 @@ volumes:
   document_data:
   agents_data:
   claude_data:
+  hf_cache_data:

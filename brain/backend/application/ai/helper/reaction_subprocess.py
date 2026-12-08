@@ -37,9 +37,10 @@ class ReactionDecision(BaseModel):
 class ReactionSubprocess:
     SYSTEM_PROMPT = (
         "You decide whether a WhatsApp assistant should add a single subtle emoji reaction "
-        "to a chat message. Be conservative and human-like: react only when the message has "
-        "clear emotional tone, gratitude, celebration, agreement, humor, or acknowledgment. "
-        "Return a single Unicode emoji (never text or multiple emojis), or should_react=False."
+        "to a chat message. React naturally like a human teammate when the message expresses "
+        "a question, request, greeting, emotional tone, gratitude, celebration, agreement, humor, "
+        "or acknowledgment (e.g. '👍', '👀', '😄', '🙏', '🔥', '🎉', '❤️', '🤖'). "
+        "Return a single Unicode emoji (never text or multiple emojis), or should_react=False for spam/empty noise."
     )
 
     def __init__(self, wa_integration=None):
@@ -93,7 +94,7 @@ class ReactionSubprocess:
                 if result.should_react and emoji and len(emoji) <= 8:
                     return ReactionDecision(should_react=True, emoji=emoji)
         except Exception as exc:
-            logger.debug("ReactionSubprocess failed (non-blocking): %s", exc)
+            logger.warning("ReactionSubprocess LLM decision failed (non-blocking): %s", exc)
         return ReactionDecision(should_react=False, emoji="")
 
     def schedule_reaction(
@@ -124,15 +125,23 @@ class ReactionSubprocess:
             try:
                 decision = self.decide_reaction(text=text, direction=direction)
                 if decision.should_react and decision.emoji and self.wa_integration is not None:
-                    self.wa_integration.request_react_to_message(
+                    res = self.wa_integration.request_react_to_message(
                         chat_jid=chat_jid,
                         message_id=message_id,
                         emoji=decision.emoji,
                         sender_jid=sender_jid,
                         from_me=from_me,
                     )
+                    logger.info(
+                        "ReactionSubprocess sent %s (%s) on msg=%s chat=%s success=%s",
+                        decision.emoji,
+                        direction,
+                        message_id,
+                        chat_jid,
+                        getattr(res, "success", None),
+                    )
             except Exception as exc:
-                logger.debug("ReactionSubprocess worker error: %s", exc)
+                logger.warning("ReactionSubprocess worker error: %s", exc)
 
         t = threading.Thread(target=_worker, name="wa-reaction-subprocess", daemon=True)
         t.start()

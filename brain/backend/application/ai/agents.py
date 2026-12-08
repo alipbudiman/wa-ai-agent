@@ -41,6 +41,7 @@ from backend.application.ai.helper.subtask_manager import (
     BackgroundTaskManager,
     wrap_with_execution_mode,
 )
+from backend.application.ai.helper.reaction_subprocess import ReactionSubprocess
 from backend.application.ai.reply import ReplyAgentUsecase
 from backend.application.media.stt_ocr import MediaProcessingService
 from backend.application.ai.tools.group_chat_tools import GroupChatTools
@@ -200,6 +201,7 @@ class ChatAgentUseCase:
         self.poll_tools = PollTools()
         self.utility_tools = UtilityTools()
         self.games_engine = GroupGamesEngine(wa_integration=self.wa_integration_tool)
+        self.reaction_subprocess = ReactionSubprocess(wa_integration=self.wa_integration_tool)
         self.bg_manager = BackgroundTaskManager(wa_integration_tool=self.wa_integration_tool)
         self.db_access_tool = DBAcess()
         self.scheduler_tools = SchedulerTools()
@@ -2123,7 +2125,9 @@ class ChatAgentUseCase:
             level: LevelSystem=LevelSystem.INFO, 
             group_id: str=None,
             reply_content: str=None,
-            image: str=None, 
+            image: str=None,
+            message_id: str=None,
+            sender_jid: str=None,
         ) -> None:
         _started = time.monotonic()
         send_to = number
@@ -2188,10 +2192,37 @@ class ChatAgentUseCase:
                 )
                 return
             
+            # Non-blocking expressive emoji reaction on incoming message (controlled by Bot Config #12)
+            if message_id and not is_system:
+                self.reaction_subprocess.schedule_reaction(
+                    chat_jid=send_to,
+                    message_id=message_id,
+                    text=messages,
+                    direction="input",
+                    sender_jid=sender_jid or number,
+                    from_me=False,
+                )
+
             contact_info = self.wa_integration_tool.get_user_information(number)
             if reply_content:
                 input_messages.append(AIMessage(content=f"User Replying Message from AI:\n{reply_content}"))
-            input_messages.append(HumanMessage(content=f"User information: {contact_info.data.model_dump() if contact_info.data else 'N/A'}\nSend at {self.time_tool.current_time()}. Message: {messages}"))
+            if group_id:
+                chat_ctx = (
+                    f"Chat context: WhatsApp GROUP chat (current group_jid='{group_id}', "
+                    f"human sender='{number}'). When the user refers to 'grup ini' / 'this group', "
+                    f"always use group_jid='{group_id}'."
+                )
+            else:
+                chat_ctx = f"Chat context: WhatsApp PERSONAL DM chat (chat_jid='{number}')."
+            input_messages.append(
+                HumanMessage(
+                    content=(
+                        f"{chat_ctx}\n"
+                        f"User information: {contact_info.data.model_dump() if contact_info.data else 'N/A'}\n"
+                        f"Send at {self.time_tool.current_time()}. Message: {messages}"
+                    )
+                )
+            )
 
             result = await self.react_graph.ainvoke({
                 "messages": input_messages,
@@ -2260,7 +2291,18 @@ class ChatAgentUseCase:
                 latency_ms=int((time.monotonic() - _started) * 1000),
                 tool_call_count=count_tool_calls(result),
             )
-            self.wa_integration_tool.request_send_message(send_to, results_message, send_to)
+            send_res = self.wa_integration_tool.request_send_message(send_to, results_message, send_to)
+            out_msg_id = None
+            if getattr(send_res, "data", None) and isinstance(send_res.data, dict):
+                out_msg_id = send_res.data.get("message_id")
+            if out_msg_id:
+                self.reaction_subprocess.schedule_reaction(
+                    chat_jid=send_to,
+                    message_id=str(out_msg_id),
+                    text=results_message,
+                    direction="output",
+                    from_me=True,
+                )
         except EmbeddingNotReadyError as embed_err:
             prompt = self._queue_embed_download_confirmation(
                 send_to,

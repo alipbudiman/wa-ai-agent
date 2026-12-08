@@ -40,6 +40,8 @@ class ChatAgentRequest(BaseModel):
     level: str = "INFO"
     group_id: str | None = None
     reply_content: str | None = None
+    message_id: str | None = None
+    sender_jid: str | None = None
     
 class ChatAgentResponse(BaseModel):
     status: str
@@ -216,6 +218,8 @@ def create_chat_agent_router(usecase: ChatAgentUseCase) -> APIRouter:
             level=level,
             group_id=request.group_id if request.group_id else None,
             reply_content=request.reply_content if request.reply_content else None,
+            message_id=request.message_id if request.message_id else None,
+            sender_jid=request.sender_jid if request.sender_jid else None,
             # image=request.image if request.image else None,
         )
         return ChatAgentResponse(

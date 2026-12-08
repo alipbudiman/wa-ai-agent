@@ -154,7 +154,7 @@
 								<span class="mono-label">Joined Groups &amp; Communities</span>
 								<span id="groupCountBadge" class="badge bg-secondary">0</span>
 							</div>
-							<input id="groupSearchInput" type="text" class="form-control form-control-sm mb-3" placeholder="Filter group name or JID..." />
+							<input id="groupSearchInput" type="text" class="form-control form-control-sm mb-3" placeholder="Filter group name or JID..." aria-label="Filter group name or JID" />
 							<div id="groupListContainer" class="d-flex flex-column gap-2 scroll-box">
 								<div class="text-secondary small">Loading groups...</div>
 							</div>
@@ -162,7 +162,7 @@
 							<hr class="border-secondary opacity-25 my-3" />
 							<div class="mono-label mb-2">Join Group via Invite Link</div>
 							<div class="input-group input-group-sm">
-								<input id="joinLinkInput" type="text" class="form-control" placeholder="https://chat.whatsapp.com/..." />
+								<input id="joinLinkInput" type="text" class="form-control" placeholder="https://chat.whatsapp.com/..." aria-label="Group invite link to join" />
 								<button id="joinLinkBtn" type="button" class="btn btn-cyan">Join</button>
 							</div>
 						</section>
@@ -193,14 +193,14 @@
 
 							<div class="row g-3 mb-4">
 								<div class="col-md-6">
-									<label class="form-label small">Group Name</label>
+									<label class="form-label small" for="editGroupName">Group Name</label>
 									<div class="input-group input-group-sm">
 										<input id="editGroupName" type="text" class="form-control" disabled />
 										<button id="saveGroupNameBtn" type="button" class="btn btn-accent" disabled>Set</button>
 									</div>
 								</div>
 								<div class="col-md-6">
-									<label class="form-label small">Group Topic / Description</label>
+									<label class="form-label small" for="editGroupTopic">Group Topic / Description</label>
 									<div class="input-group input-group-sm">
 										<input id="editGroupTopic" type="text" class="form-control" disabled />
 										<button id="saveGroupTopicBtn" type="button" class="btn btn-accent" disabled>Set</button>
@@ -248,7 +248,7 @@
 									</div>
 									<div class="row g-2 mt-1">
 										<div class="col-6">
-											<label class="form-label small mb-1">Member HITL</label>
+											<label class="form-label small mb-1" for="polMemberHITL">Member HITL</label>
 											<select id="polMemberHITL" class="form-select form-select-sm" disabled>
 												<option value="">Default Global</option>
 												<option value="manual">Manual (HITL)</option>
@@ -256,7 +256,7 @@
 											</select>
 										</div>
 										<div class="col-6">
-											<label class="form-label small mb-1">Settings HITL</label>
+											<label class="form-label small mb-1" for="polSettingsHITL">Settings HITL</label>
 											<select id="polSettingsHITL" class="form-select form-select-sm" disabled>
 												<option value="">Default Global</option>
 												<option value="manual">Manual (HITL)</option>
@@ -272,10 +272,10 @@
 							<div class="mono-label mb-2">Participant Actions &amp; Timeouts</div>
 							<div class="row g-2 mb-3">
 								<div class="col-md-5">
-									<input id="participantTargetInput" type="text" class="form-control form-control-sm" placeholder="Phone/JID (comma separated)" disabled />
+									<input id="participantTargetInput" type="text" class="form-control form-control-sm" placeholder="Phone/JID (comma separated)" aria-label="Participant phone numbers or JIDs" disabled />
 								</div>
 								<div class="col-md-4">
-									<select id="participantActionSelect" class="form-select form-select-sm" disabled>
+									<select id="participantActionSelect" class="form-select form-select-sm" aria-label="Participant management action" disabled>
 										<option value="add">Add Member</option>
 										<option value="remove">Kick / Remove</option>
 										<option value="promote">Promote Admin</option>
@@ -289,10 +289,10 @@
 
 							<div class="row g-2 mb-3">
 								<div class="col-md-5">
-									<input id="timeoutUserInput" type="text" class="form-control form-control-sm" placeholder="User JID/number to timeout" disabled />
+									<input id="timeoutUserInput" type="text" class="form-control form-control-sm" placeholder="User JID/number to timeout" aria-label="User JID or number to timeout" disabled />
 								</div>
 								<div class="col-md-3">
-									<input id="timeoutDurationInput" type="text" class="form-control form-control-sm" placeholder="Duration (e.g. 10m, 1h)" value="10m" disabled />
+									<input id="timeoutDurationInput" type="text" class="form-control form-control-sm" placeholder="Duration (e.g. 10m, 1h)" value="10m" aria-label="Timeout duration" disabled />
 								</div>
 								<div class="col-md-2">
 									<button id="addTimeoutBtn" type="button" class="btn btn-sm btn-danger-soft w-100" disabled>Timeout</button>

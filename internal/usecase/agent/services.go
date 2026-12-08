@@ -152,6 +152,8 @@ func (h *Agents) ChatHandler(v *events.Message, text string) {
 				ReasoningContent: h.getReplyMessage(v),
 				Role:             h.isFromGroup(v),
 				Content:          text,
+				Name:             string(v.Info.ID),
+				ToolCallID:       senderRaw,
 			},
 		},
 		false,
