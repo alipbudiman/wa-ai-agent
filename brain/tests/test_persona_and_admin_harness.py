@@ -428,10 +428,78 @@ def test_dynamic_reply_persona_and_broadcast_modes():
     assert "PAUSED" in sent_messages[-1][1]
 
 
+def test_multimodal_vision_first_and_document_reader():
+    from unittest.mock import patch
+    from backend.application.media.stt_ocr import MediaProcessingService
+    from config.config import BASE_DIR
+
+    pg_dir = Path(BASE_DIR) / "playground" / "_test_vision_tmp"
+    pg_dir.mkdir(parents=True, exist_ok=True)
+    img_file = pg_dir / "geese.jpg"
+    txt_file = pg_dir / "notes.md"
+    try:
+        img_file.write_bytes(b"\xff\xd8\xff\xe0FAKEJPEG")
+        txt_file.write_text("# Laporan\nTotal omzet: Rp 25.000.000", encoding="utf-8")
+
+        class _FakeConfig:
+            def __init__(self, mode="local"):
+                self._mode = mode
+
+            def get_bot_behavior_config(self):
+                return SimpleNamespace(stt_mode="local", ocr_vision_mode=self._mode)
+
+            def get_provider_config(self):
+                return SimpleNamespace(providers="ollama")
+
+            def get_ollama_config(self):
+                return SimpleNamespace(base_url="http://fake-ollama:11434", model="deepseek-v4.1-flash")
+
+            def get_agent_model_config(self):
+                return SimpleNamespace(agent_model=SimpleNamespace(agent_provider="default", agent_model="default"))
+
+        svc = MediaProcessingService(config=_FakeConfig(mode="local"), ai=_FakeAI([]))
+
+        # 1. Even with ocr_vision_mode="local", Ollama Vision LLM (deepseek-v4.1-flash) runs FIRST!
+        fake_resp = SimpleNamespace(
+            ok=True,
+            status_code=200,
+            json=lambda: {"message": {"content": "<think>checking</think>Terlihat tiga ekor angsa putih di tepi kolam."}},
+        )
+        with patch("backend.application.media.stt_ocr.requests.post", return_value=fake_resp) as mock_post:
+            res = svc.ocr_image(str(img_file), prompt="Bisa liat gambar ini?")
+            assert res["success"] is True
+            assert res["engine"] == "vision:ollama(deepseek-v4.1-flash)"
+            assert "angsa" in res["text"]
+            assert "<think>" not in res["text"]
+            assert mock_post.called
+
+        # 2. Automatic fallback to Tesseract when Vision LLM fails
+        svc._ocr_local = lambda _p: ("TEKS OCR FALLBACK", "local:tesseract")
+        with patch("backend.application.media.stt_ocr.requests.post", side_effect=RuntimeError("vision offline")):
+            svc._vision_via_langchain = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("lc offline"))
+            res_fb = svc.ocr_image(str(img_file))
+            assert res_fb["success"] is True
+            assert res_fb["engine"] == "local:tesseract"
+            assert res_fb["text"] == "TEKS OCR FALLBACK"
+
+        # 3. Unified document reader (Markdown/Text)
+        doc_res = svc.analyze_media(str(txt_file), kind="document")
+        assert doc_res["success"] is True
+        assert "25.000.000" in doc_res["text"]
+    finally:
+        img_file.unlink(missing_ok=True)
+        txt_file.unlink(missing_ok=True)
+        try:
+            pg_dir.rmdir()
+        except OSError:
+            pass
+
+
 if __name__ == "__main__":
     test_compose_system_message_and_skill_json()
     test_persona_store_crud_and_transfer()
     test_persona_assist_with_repair_and_sandbox()
     test_admin_harness_fail_closed_and_crud()
     test_dynamic_reply_persona_and_broadcast_modes()
+    test_multimodal_vision_first_and_document_reader()
     print("ALL PERSONA & ADMIN HARNESS TESTS PASSED!")

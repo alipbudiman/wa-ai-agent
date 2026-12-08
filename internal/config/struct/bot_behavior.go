@@ -19,8 +19,9 @@ const (
 	ReactionScopeInputOnly  string = "input_only"
 	ReactionScopeOutputOnly string = "output_only"
 
-	MediaEngineLocal string = "local"
-	MediaEngineAPI   string = "api"
+	MediaEngineLocal     string = "local"
+	MediaEngineAPI       string = "api"
+	MediaEngineTesseract string = "tesseract"
 
 	HITLModeManual string = "manual"
 	HITLModeAuto   string = "auto"
@@ -104,7 +105,7 @@ func NormalizeBotBehaviorConfig(cfg BotBehaviorConfigDB) BotBehaviorConfigDB {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(cfg.OCRVisionMode)) {
-	case MediaEngineLocal, MediaEngineAPI:
+	case MediaEngineLocal, MediaEngineAPI, MediaEngineTesseract:
 		cfg.OCRVisionMode = strings.ToLower(strings.TrimSpace(cfg.OCRVisionMode))
 	default:
 		cfg.OCRVisionMode = def.OCRVisionMode

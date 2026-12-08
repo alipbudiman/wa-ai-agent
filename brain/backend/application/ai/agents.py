@@ -1391,6 +1391,7 @@ class ChatAgentUseCase:
             self.wa_integration_tool.send_rich_link_message(sender=sender, hitl=send_hitl),
             self.media_service.make_transcribe_audio_tool(),
             self.media_service.make_ocr_image_tool(),
+            self.media_service.make_read_document_tool(),
             self.group_chat_tools.list_joined_groups(),
             self.group_chat_tools.get_group_info(),
             self.group_chat_tools.manage_group_participants(actor=actor),

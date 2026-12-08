@@ -894,6 +894,12 @@ class MediaOCRRequest(BaseModel):
     prompt: str | None = None
 
 
+class MediaAnalyzeRequest(BaseModel):
+    file_path: str
+    kind: str = ""
+    prompt: str | None = None
+
+
 def create_media_processing_router() -> APIRouter:
     from backend.application.media.stt_ocr import MediaProcessingService
 
@@ -907,6 +913,14 @@ def create_media_processing_router() -> APIRouter:
     @router.post("/ocr")
     def ocr_media(req: MediaOCRRequest):
         return service.ocr_image(req.file_path, prompt=req.prompt)
+
+    @router.post("/read-document")
+    def read_document_media(req: MediaOCRRequest):
+        return service.read_document(req.file_path, prompt=req.prompt)
+
+    @router.post("/analyze")
+    def analyze_media(req: MediaAnalyzeRequest):
+        return service.analyze_media(req.file_path, kind=req.kind, prompt=req.prompt)
 
     return router
 

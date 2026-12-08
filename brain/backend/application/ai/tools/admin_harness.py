@@ -60,7 +60,7 @@ BOT_BEHAVIOR_ALLOWED_FIELDS = {
     "gif_feature_enabled": bool,
     "view_once_feature_enabled": bool,
     "stt_mode": {"local", "api"},
-    "ocr_vision_mode": {"local", "api"},
+    "ocr_vision_mode": {"local", "api", "tesseract"},
     "anti_unsend_media_ttl_days": (1, 365),
     "group_memory_ttl_days": (1, 365),
     "poll_default_timeout_minutes": (1, 1440),

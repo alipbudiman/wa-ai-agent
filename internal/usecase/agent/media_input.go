@@ -281,6 +281,55 @@ func (h *Agents) requestBrainAudioTranscription(filePath string) (string, error)
 	return strings.TrimSpace(payload.Text), nil
 }
 
+func (h *Agents) requestBrainMediaAnalysis(filePath, kind, prompt string) (string, string, error) {
+	brainURL := strings.TrimRight(strings.TrimSpace(os.Getenv("BRAIN_API_BASE_URL")), "/")
+	if brainURL == "" {
+		brainURL = strings.TrimRight(strings.TrimSpace(os.Getenv("BRAIN_API_URL")), "/")
+	}
+	if brainURL == "" {
+		brainURL = "http://127.0.0.1:8000"
+	}
+	endpoint := brainURL + "/api/v1/media/analyze"
+	if strings.HasSuffix(brainURL, "/api/v1") {
+		endpoint = brainURL + "/media/analyze"
+	}
+
+	reqBody := map[string]string{
+		"file_path": filePath,
+		"kind":      kind,
+	}
+	if strings.TrimSpace(prompt) != "" {
+		reqBody["prompt"] = strings.TrimSpace(prompt)
+	}
+	bodyBytes, _ := json.Marshal(reqBody)
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: 120 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+
+	var payload struct {
+		Success bool   `json:"success"`
+		Text    string `json:"text"`
+		Engine  string `json:"engine"`
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", "", err
+	}
+	if !payload.Success {
+		return "", payload.Engine, fmt.Errorf("media analysis failed: %s", payload.Message)
+	}
+	return strings.TrimSpace(payload.Text), strings.TrimSpace(payload.Engine), nil
+}
+
 func formatMediaPrompt(media *IncomingMediaArtifact, extraText string) string {
 	if media == nil {
 		return extraText
@@ -376,7 +425,45 @@ func (h *Agents) handleIncomingMediaEvent(v *events.Message) bool {
 		return true
 	}
 
-	prompt := formatMediaPrompt(artifact, "")
+	// Automatic LLM Vision & Document Text Extraction so BOTH Main Agent and Reply Agent
+	// immediately understand images, stickers, and documents (PDF, DOCX, XLSX, PPTX, TXT, etc.)
+	extraContext := ""
+	if artifact.Kind == "image" || (artifact.Kind == "sticker" && !artifact.IsAnimated) {
+		visionPrompt := ""
+		if artifact.Caption != "" {
+			visionPrompt = fmt.Sprintf(
+				"Pengguna mengirim gambar ini dengan pesan/pertanyaan: %q. Deskripsikan isi visual gambar ini secara jelas & akurat untuk menjawab pertanyaan pengguna, dan transkripsikan semua teks jika ada.",
+				artifact.Caption,
+			)
+		}
+		analyzed, engine, anaErr := h.requestBrainMediaAnalysis(artifact.FilePath, artifact.Kind, visionPrompt)
+		if anaErr != nil {
+			log.Printf("image vision analysis warning for %s: %v", artifact.FilePath, anaErr)
+		} else if analyzed != "" {
+			if artifact.Caption != "" {
+				extraContext = fmt.Sprintf("%s\n\n[Image Vision Analysis (%s)]:\n%s", artifact.Caption, engine, analyzed)
+			} else {
+				extraContext = fmt.Sprintf("[User sent an %s]\n[Image Vision Analysis (%s)]:\n%s", artifact.Kind, engine, analyzed)
+			}
+		}
+	} else if artifact.Kind == "document" {
+		analyzed, engine, anaErr := h.requestBrainMediaAnalysis(artifact.FilePath, "document", artifact.Caption)
+		if anaErr != nil {
+			log.Printf("document text extraction warning for %s: %v", artifact.FilePath, anaErr)
+		} else if analyzed != "" {
+			docLabel := artifact.FileName
+			if docLabel == "" {
+				docLabel = filepath.Base(artifact.FilePath)
+			}
+			if artifact.Caption != "" {
+				extraContext = fmt.Sprintf("%s\n\n[Extracted Document Content (%s | %s)]:\n%s", artifact.Caption, docLabel, engine, analyzed)
+			} else {
+				extraContext = fmt.Sprintf("[User sent document %s]\n[Extracted Document Content (%s)]:\n%s", docLabel, engine, analyzed)
+			}
+		}
+	}
+
+	prompt := formatMediaPrompt(artifact, extraContext)
 	go h.HandlePeerRelayIncoming(v, prompt)
 	if !h.wrapNoAccessHandler(v, InboxContent{Message: prompt}) {
 		h.ChatHandler(v, prompt)

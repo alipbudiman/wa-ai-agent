@@ -467,10 +467,11 @@
 								</select>
 							</div>
 							<div class="col-md-6">
-								<label for="ocrVisionMode" class="form-label fw-semibold">Image OCR / Vision Engine</label>
+								<label for="ocrVisionMode" class="form-label fw-semibold">Image &amp; Document Vision / OCR Engine</label>
 								<select id="ocrVisionMode" class="form-select">
-									<option value="local">Local (Tesseract OCR — Default)</option>
-									<option value="api">API (Multimodal LLM + Local Fallback)</option>
+									<option value="local">Auto Vision LLM (Ollama/Active) + Tesseract Fallback — Default</option>
+									<option value="api">Multimodal Vision LLM + Local OCR Fallback</option>
+									<option value="tesseract">Local Tesseract OCR Only (Text Only)</option>
 								</select>
 							</div>
 						</div>

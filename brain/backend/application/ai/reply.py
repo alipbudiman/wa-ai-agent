@@ -34,6 +34,7 @@ from backend.application.ai.tools.tools_builder import ToolsBuilder
 from backend.application.ai.helper import minimax_helper
 from backend.application.ai.tools.catalog import Catalog
 from backend.application.ai.tools.dbaccess import DBAcess
+from backend.application.media.stt_ocr import MediaProcessingService
 
 from config.config import Config
 from backend.application.ingestion.loader import DocumentLoader
@@ -123,6 +124,7 @@ class ReplyAgentUsecase:
         self.config = Config()
         self.dbaccess = DBAcess()
         self.persona_store = AgentPersonaStore()
+        self.media_service = MediaProcessingService()
         self._process_diagram_mermaid = ""
         self._reasoning = True
 
@@ -611,6 +613,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
 
         tools.append(self.catalog_tools.get_catalog_tool_by_id(sender=sender))
         tools.append(self.wa_integration_tool.broadcast_to_admins(client_number=sender))
+        tools.append(self.media_service.make_ocr_image_tool())
+        tools.append(self.media_service.make_read_document_tool())
         if sender:
             tools.append(self.memory_store.make_user_memory_search_tool(sender=sender))
         return tools
