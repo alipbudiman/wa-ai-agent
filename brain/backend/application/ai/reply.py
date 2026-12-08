@@ -28,7 +28,7 @@ from backend.application.ai.tools.models import LevelSystem
 from backend.application.ai.tools.whatsapp_integration import WhatsAppIntegration
 
 from backend.application.ai.instruction import Instruction
-from backend.application.ai.persona import AgentPersonaStore
+from backend.application.ai.persona import AgentPersonaStore, compose_system_message
 from backend.application.ai.tools.time import TimeTool
 from backend.application.ai.tools.tools_builder import ToolsBuilder
 from backend.application.ai.helper import minimax_helper
@@ -143,9 +143,35 @@ class ReplyAgentUsecase:
         )
         self.react_graph = self.__agent_logic()
 
+    def _has_active_custom_persona(self) -> bool:
+        """Return True when a live custom persona is enabled and non-empty for Reply Agent."""
+        try:
+            doc = self.persona_store.get_persona("reply")
+            return bool(
+                doc.enabled
+                and ((doc.persona or "").strip() or (doc.roleplay or "").strip() or (doc.instruction or "").strip())
+            )
+        except Exception:
+            return False
+
     def _active_sys_msg(self) -> str:
-        """Compose base Reply Agent prompt with live MongoDB persona (no restart needed)."""
-        return self.persona_store.compose_for_agent("reply", self.sys_msg)
+        """Resolve active Reply Agent role dynamically from live MongoDB persona.
+
+        When an active custom persona is configured, it REPLACES the legacy default
+        identity (`self.sys_msg`) so the conversation flows 100% according to the
+        configured persona/roleplay/instructions without conflicting defaults.
+        """
+        try:
+            doc = self.persona_store.get_persona("reply")
+            if doc.enabled and (
+                (doc.persona or "").strip()
+                or (doc.roleplay or "").strip()
+                or (doc.instruction or "").strip()
+            ):
+                return compose_system_message("", doc)
+        except Exception as exc:
+            logger.warning("Failed loading active reply persona (using fallback): %s", exc)
+        return self.sys_msg
 
     
     def __llm(
@@ -402,11 +428,15 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
 
     def __scope_filter_response(self, user_input: str, draft_response: str) -> str:
         """
-        Rewrite a draft response when the user included an out-of-scope request.
+        Soft scope guard for legacy default mode only.
 
-        This is a final defense in case the generation step answered both an
-        in-scope question and an unrelated request.
+        When an active custom persona is configured for Reply Agent, conversation
+        boundaries and tone are governed dynamically by that persona instead of a
+        hardcoded anti-code/anti-casual rewrite filter.
         """
+        if self._has_active_custom_persona():
+            return draft_response
+
         if not self.__has_out_of_scope_request(user_input):
             return draft_response
 
@@ -417,8 +447,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
                 f"{self._active_sys_msg()}\n\n"
                 "Rewrite the assistant draft so it follows these rules:\n"
                 "- Preserve useful answers that match the AGENT ROLE CONTEXT.\n"
-                "- Remove any unrelated content, especially code, scripts, programming examples, or general task execution.\n"
-                "- If the user asked a mixed request, keep the in-scope part and add one short sentence declining the unrelated part.\n"
+                "- Remove any unrelated content that clearly violates the AGENT ROLE CONTEXT.\n"
+                "- If the user asked a mixed request, keep the in-scope part and add one short natural sentence for the rest.\n"
                 "- Do not add facts that are not already present in the draft.\n"
                 "- Return only the final user-facing message.\n\n"
                 f"USER INPUT:\n{user_input}\n\n"
@@ -859,17 +889,21 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         latest_user_request = str(
             state.get("rag_query") or self.__latest_user_text(state, max_messages=1)
         ).strip()
-        scope_guard_block = self.__detect_out_of_scope_request(latest_user_request)
+        has_custom_persona = self._has_active_custom_persona()
+        scope_guard_block = (
+            "Governed dynamically by the active custom Persona & Instruksi above."
+            if has_custom_persona
+            else self.__detect_out_of_scope_request(latest_user_request)
+        )
 
         system_content = (
-            "ROLE:\n"
+            "ROLE & PERSONA (AUTHORITATIVE):\n"
             f"{self._active_sys_msg()}\n\n"
-            "DOMAIN SCOPE:\n"
-            "- Treat the ROLE section above as the authoritative description of what this agent is allowed to help with.\n"
-            "- Only answer the parts of the user request that match that role and available current source data.\n"
-            "- Do not fulfill unrelated requests such as writing code, making scripts, solving general programming tasks, doing homework unrelated to the role, creative writing, entertainment, general trivia, or other non-role tasks.\n"
-            "- If the user asks a mixed request, answer only the in-scope part and briefly decline the unrelated part.\n"
-            "- When declining an unrelated part, keep it short and do not provide the requested out-of-scope content.\n\n"
+            "PERSONA-DRIVEN CONVERSATION FLOW (DYNAMIC & NATURAL):\n"
+            "- Let the ROLE & PERSONA above drive your identity, tone, boundaries, language style, and conversational flow.\n"
+            "- Be natural, adaptive, and dynamic to the conversation rather than robotic or overly rigid.\n"
+            "- Only restrict or decline topics when the ROLE & PERSONA explicitly limits your domain; if the persona is conversational, personal, or mimics a human/user, respond naturally in character.\n"
+            "- Never break character or volunteer internal system mechanics, tool names, or AI/bot disclaimers unless the ROLE & PERSONA explicitly presents itself as an AI/CS assistant.\n\n"
             "REQUEST SCOPE CHECK:\n"
             f"{scope_guard_block}\n\n"
             "SOURCE-OF-TRUTH ORDER FOR THIS TURN:\n"
@@ -886,9 +920,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             "- Only when there is NO ADMIN CATALOG INSTRUCTION covering the case AND the user is just casually browsing with no send/detail intent may you answer with a short list of available product names from CURRENT CATALOG CONTEXT without calling the tool.\n"
             "- If CURRENT CATALOG CONTEXT has no matching catalog items, do not call `get_catalog_tool_by_id`; ignore catalog for this turn and continue with the other current sources normally.\n"
             "- If the answer depends on mutable business/custom data and a relevant code-backed custom tool is available, call `execute_custom_tool` before finalizing.\n"
-            "- If no current tool/RAG source supports an internal, uploaded, business, or mutable factual claim, say the current source data is unavailable instead of copying a stale answer from history. Exception: questions about the chat history context itself (e.g., asking for the name of the previous admin/operator who messaged, or what was discussed in the chat) must be answered using the recent conversation history/summary.\n"
-            "- If the request is unrelated to the ROLE section, do not answer from general knowledge; briefly state that you can only help with topics covered by this agent's role. Exception: questions about previous chat participants/history itself should be answered from the chat history.\n"
-            "- Keep answers concise, direct, and easy to understand.\n"
+            "- For specific internal, uploaded, or mutable factual claims (prices, schedules, policies, account records), do not fabricate facts when no current tool/RAG source supports them — answer honestly in persona (e.g., saying you need to double-check or that the info isn't available right now). For casual chat, greetings, or conversation history questions (e.g., who messaged earlier or what was discussed), flow naturally using the persona and chat history.\n"
+            "- Keep answers natural, clear, and matched to the user's language and persona tone.\n"
             "- Do not mention hidden reasoning steps. Provide only the final answer.\n\n"
             "CURRENT CATALOG CONTEXT:\n"
             f"{catalog_context_block}\n\n"
@@ -928,18 +961,23 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             )
 
         system_content += (
-            "\n\nADMIN/CS HANDOFF TOOL USAGE:\n"
-            "- You have one handoff tool: `broadcast_to_admins`.\n"
-            "- Call `broadcast_to_admins` when the user explicitly asks to speak with a human, admin, CS, customer service, staff, operator, or says they want manual handling.\n"
-            "- The tool only needs `message`: write a concise escalation summary that includes the user's request and the reason admin/CS handling is needed.\n"
-            "- After the tool succeeds (success=True), tell the user naturally that their request has been forwarded and will be handled by admin/CS. Match the user's language and conversation context.\n"
-            "- If the tool fails (success=False, e.g. because no admins/CS are active or configured):\n"
-            "  * Inform the user politely that no admins/CS are active or available at the moment.\n"
-            "  * CRITICAL: Do NOT promise that a team or admin will follow up, contact, or get back to them, because the request was NOT broadcasted.\n"
-            "  * If alternative contact channels (e.g. email, phone, website, or other offices) are available in the source data/context, provide them as alternatives.\n"
-            "  * If no alternative contacts are available in the source context, inform the user that this service is currently only handled by the AI assistant and they cannot speak to a human admin.\n"
-            "  * Respond naturally, matching the language, tone, and context of the user's messages without translating to English or hardcoding a generic fallback response.\n"
-            "- Do not call this tool for ordinary questions that the assistant can answer normally."
+            "\n\nDYNAMIC ADMIN NOTIFICATION & HANDOFF FLOW (`broadcast_to_admins`):\n"
+            "- You have one internal alert/handoff tool: `broadcast_to_admins(message, pause_ai_reply, notify_type)`.\n"
+            "- Decide DYNAMICALLY based on the active ROLE & PERSONA + conversation context:\n"
+            "  1. WHEN TO CALL:\n"
+            "     * Call `broadcast_to_admins` when the user explicitly asks to speak with a human/admin/CS/owner, OR when something genuinely important, urgent, actionable, sensitive, or requiring owner/admin awareness happens (e.g., urgent request, deal/payment/commitment, serious complaint, personal decision, or criteria mentioned in Persona/Instruksi).\n"
+            "     * Do NOT call it for ordinary small talk or questions you can answer directly.\n"
+            "  2. HOW TO SET `pause_ai_reply` & `notify_type`:\n"
+            "     * Use `pause_ai_reply=True, notify_type='handoff'` (or `'escalation'`) when handing over the chat so a human admin/owner takes over directly.\n"
+            "     * Use `pause_ai_reply=False, notify_type='important_info'` when sending a silent/background alert about something important while continuing the chat naturally in persona.\n"
+            "  3. HOW TO ADJUST YOUR REPLY TO THE CHAT PARTNER (PERSONA-FIRST — NO IMMERSION LEAK):\n"
+            "     * **Human / User-Mimic Persona (or whenever the persona does NOT present itself as an AI/CS bot):**\n"
+            "       - NEVER tell the chat partner that their message is being 'broadcasted/forwarded to admin/CS' or that you are an AI/bot!\n"
+            "       - Keep the admin alert completely behind the scenes, and reply naturally in the persona's own voice (e.g., 'Oke siap, nanti aku cek dulu ya', 'Noted ya, habis ini aku kabarin lagi', or continuing the topic smoothly).\n"
+            "     * **Explicit CS / Support / Assistant Persona:**\n"
+            "       - If `success=True`: inform them naturally in your persona's tone that their request has been forwarded / will be handled.\n"
+            "       - If `success=False` (e.g., no admins configured): do NOT falsely promise an admin will follow up; politely handle it in character and share any alternative contact from source context if available.\n"
+            "     * Always adapt your wording dynamically to the user's language, emotional tone, and active persona without hardcoded robotic templates."
         )
 
         custom_tools_catalog = self.tools_builder.custom_tools_catalog(agent_type=REPLY_AGENT)
@@ -979,7 +1017,7 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
                                 "- Use current catalog preview to choose product_ids. "
                                 "If the user asks to receive/be given/be sent/be shown the products, a flayer, or the catalog (e.g. berikan/kirim/tampilkan/lihat/give/send/show), or asks for price, biaya, harga, details, or images, call get_catalog_tool_by_id with matching product_ids from CURRENT CATALOG CONTEXT — or with ALL preview product_ids when the request is broad/unspecific. "
                                 "The ADMIN CATALOG INSTRUCTION is AUTHORITATIVE on when to send and OVERRIDES the default; only answer from preview without sending when there is no admin instruction AND the user has no send/detail intent. "
-                                "If the user asks to talk to a human/admin/CS/operator or wants manual handling, call broadcast_to_admins with a concise escalation summary. If the tool succeeds, respond that admin/CS will handle it. If the tool fails (e.g. indicates no admins/CS are active/configured), tell the user politely in their language that no admins are available at the moment. Do NOT promise a follow-up or contact from support since no message was sent. Provide alternative contact details from source context if available; otherwise, state that this service is handled only by AI."
+                                "Use `broadcast_to_admins(message, pause_ai_reply, notify_type)` dynamically for human handoff (`pause_ai_reply=True`) OR silent important-info alerts (`pause_ai_reply=False, notify_type='important_info'`). Adjust your reply strictly to the active ROLE & PERSONA: if the persona mimics a human/user or does not identify as an AI/CS bot, NEVER mention admin/CS forwarding or AI identity to the user—reply naturally in character instead. If the persona IS an explicit CS/assistant and `success=True`, let them know naturally; if `success=False`, never falsely promise admin follow-up. "
                                 "If current custom tool context already answers the request, answer from it. "
                                 "If a code-backed custom tool is needed for mutable/custom data, call execute_custom_tool. "
                                 "If no current source supports an internal or mutable claim, say the current source data is unavailable."
@@ -1075,7 +1113,7 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
                 "Extend the summary by taking into account the new messages above:"
             )
             summary_message += (
-                "\n\nImportant: conversation history is not a source of truth for university information/RAG facts. "
+                "\n\nImportant: conversation history is not a source of truth for internal/RAG facts. "
                 "Summarize the conversation for continuity. Be sure to preserve the name of any human admin/operator who joined or was mentioned in the chat, "
                 "and do not copy raw custom tool outputs into the summary."
             )

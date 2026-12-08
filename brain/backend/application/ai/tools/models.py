@@ -55,9 +55,23 @@ class SendMessageInput(BaseModel):
 class BroadcastToAdminsInput(BaseModel):
     message: str = Field(
         description=(
-            "Short escalation message for admins. Include the user's request, issue, "
-            "or reason they want to talk to a human/admin/CS. Do not include hidden reasoning."
+            "Concise internal alert or summary for configured admins/owner. Include the sender's "
+            "important message, request, urgency, or context that requires attention. Do not include hidden reasoning."
         )
+    )
+    pause_ai_reply: bool = Field(
+        default=True,
+        description=(
+            "Set True to pause automatic AI replies for this contact so a human admin/owner can take over. "
+            "Set False for silent/background important-info alerts when the AI should keep replying naturally in persona."
+        ),
+    )
+    notify_type: str = Field(
+        default="escalation",
+        description=(
+            "Alert category for admins: 'important_info' (silent FYI/important update while chat continues), "
+            "'handoff' (user requested human/CS takeover), or 'escalation' (issue/decision needing admin attention)."
+        ),
     )
 
 class SendFileInput(BaseModel):

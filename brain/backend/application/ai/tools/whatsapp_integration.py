@@ -753,20 +753,37 @@ class WhatsAppIntegration:
             logger.error(f"Error storing AI message to inbox for number '{sender_identifier}': {e}")
             return {"success": False, "message": f"failed to store AI message to inbox: {e}", "data": None}
 
-    def requests_broadcast_to_admins(self, client_number: str, message: str):
-        """Broadcast a message to all admin contacts."""
+    def requests_broadcast_to_admins(
+        self,
+        client_number: str,
+        message: str,
+        pause_ai_reply: bool = True,
+        notify_type: str = "escalation",
+    ):
+        """Broadcast an alert/escalation to all configured admin contacts.
+
+        Supports dynamic flow:
+        - `pause_ai_reply=True`: pauses AI auto-reply for `client_number` (only if delivery succeeds).
+        - `pause_ai_reply=False`: sends a silent background alert to admins while AI stays active.
+        - `notify_type`: 'important_info' | 'handoff' | 'escalation'.
+        """
         client_number = (client_number or "").strip()
         message = (message or "").strip()
+        clean_type = str(notify_type or "escalation").strip().lower()
+        if clean_type not in {"escalation", "important_info", "handoff"}:
+            clean_type = "escalation"
+        should_pause = bool(pause_ai_reply)
+
         if not message:
             time.sleep(random.uniform(0.5, 2))  # Small delay to avoid rapid-fire logging
             return SendMessageResponse(
                 success=False,
-                message="message is a required field, ask the user to provide it",
+                message="message is a required field",
                 data=None,
                 status="failed",
                 on_hold=False,
             )
-        
+
         admin_config = self.access_db.get_admins_data()
         admins = admin_config.numbers
         if not admins:
@@ -774,14 +791,23 @@ class WhatsAppIntegration:
             return SendMessageResponse(
                 success=False,
                 message="No admin contacts found for broadcasting.",
-                data=None,
+                data={"sent_count": 0, "failed_admins": [], "paused_ai_reply": False, "notify_type": clean_type},
                 status="failed",
                 on_hold=False,
             )
-        
-        self.access_db.disable_ai_reply(client_number)
 
-        
+        header_map = {
+            "important_info": f"📌 Important Update from {client_number}:",
+            "handoff": f"🙋 Handoff Request from {client_number}:",
+            "escalation": f"🔔 Escalation Alert from {client_number}:",
+        }
+        status_footer = (
+            "[AI Auto-Reply: PAUSED — awaiting admin takeover]"
+            if should_pause
+            else "[AI Auto-Reply: ACTIVE — silent notification]"
+        )
+        formatted_admin_msg = f"{header_map[clean_type]}\n\n{message}\n\n{status_footer}"
+
         sent_count = 0
         failed_admins: list[str] = []
         for admin in admins:
@@ -791,51 +817,67 @@ class WhatsAppIntegration:
 
             notification_result = self.request_send_message(
                 admin_number,
-                message=f"Escalation request from {client_number}:\n\n{message}",
+                message=formatted_admin_msg,
                 sender=admin_number,
                 hitl=False,
             )
             if not notification_result.success:
                 failed_admins.append(admin_number)
                 logger.warning(
-                    "Failed to send on-hold notification to '%s': %s",
+                    "Failed to send admin notification to '%s': %s",
                     admin_number,
                     notification_result.message,
                 )
             else:
                 sent_count += 1
-        
+
+        paused_ai_reply = False
+        if sent_count > 0 and should_pause:
+            self.access_db.disable_ai_reply(client_number)
+            paused_ai_reply = True
+
         return SendMessageResponse(
             success=sent_count > 0,
             message=(
-                "Escalation request sent to admins."
+                "Notification sent to admins."
                 if sent_count > 0
-                else "Failed to send escalation request to admins."
+                else "Failed to send notification to admins."
             ),
             data={
                 "sent_count": sent_count,
                 "failed_admins": failed_admins,
+                "paused_ai_reply": paused_ai_reply,
+                "notify_type": clean_type,
             },
             status="sent" if sent_count > 0 else "failed",
             on_hold=False,
         )
-    
+
     def broadcast_to_admins(self, client_number: str):
-        """Broadcast a message to all admin contacts."""
-        def _broadcast(message: str) -> SendMessageResponse:
-            return self.requests_broadcast_to_admins(client_number, message)
-        
+        """Broadcast an escalation or silent important alert to configured admin contacts."""
+        def _broadcast(
+            message: str,
+            pause_ai_reply: bool = True,
+            notify_type: str = "escalation",
+        ) -> SendMessageResponse:
+            return self.requests_broadcast_to_admins(
+                client_number,
+                message,
+                pause_ai_reply=pause_ai_reply,
+                notify_type=notify_type,
+            )
+
         return StructuredTool.from_function(
             func=_broadcast,
             name="broadcast_to_admins",
             description=(
-                "Escalate the current user conversation to configured admins/CS contacts. "
-                "Use this only when the user explicitly asks to talk to a human, admin, staff, CS, customer service, or operator, "
-                "or when the user reports a problem that needs manual handling. "
-                "Pass a concise message that includes the user's request and the reason admin/CS handling is needed. "
-                "The tool disables future AI replies for this client so an admin can handle the conversation."
+                "Send an internal alert or escalation to configured admins/owner. "
+                "Supports both full human handoff (pause_ai_reply=True, notify_type='handoff'|'escalation') "
+                "and silent important-info relay (pause_ai_reply=False, notify_type='important_info') "
+                "so the LLM can adjust its user-facing response dynamically according to the active persona "
+                "(including stealth/human-mimic personas that must NOT reveal admin/AI mechanics to the chat partner)."
             ),
-            args_schema=BroadcastToAdminsInput
+            args_schema=BroadcastToAdminsInput,
         )
 
     # ------------------------------------------------------------------

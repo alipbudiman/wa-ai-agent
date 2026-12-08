@@ -359,9 +359,79 @@ def test_admin_harness_fail_closed_and_crud():
         assert store.get_persona("main").persona == "Asisten proaktif"
 
 
+def test_dynamic_reply_persona_and_broadcast_modes():
+    from backend.application.ai.reply import ReplyAgentUsecase
+    from backend.application.ai.tools.models import SendMessageResponse
+    from backend.application.ai.tools.whatsapp_integration import WhatsAppIntegration
+
+    # 1. Verify _active_sys_msg replaces legacy Sofia identity when custom persona is active
+    col = _InMemoryCollection()
+    store = AgentPersonaStore(collection=col)
+    reply_obj = ReplyAgentUsecase.__new__(ReplyAgentUsecase)
+    reply_obj.persona_store = store
+    reply_obj.sys_msg = "LEGACY SOFIA UNIVERSITAS METAMEDIA"
+
+    assert reply_obj._has_active_custom_persona() is False
+    assert "UNIVERSITAS METAMEDIA" in reply_obj._active_sys_msg()
+
+    store.upsert_persona(
+        "reply",
+        enabled=True,
+        persona="Kamu adalah Alip (pemilik nomor ini), ngobrol santai seperti manusia biasa.",
+        roleplay="Membalas chat teman/kolega sebagai Alip secara natural.",
+        instruction="1. Jangan pernah bilang kamu AI atau admin.",
+    )
+    assert reply_obj._has_active_custom_persona() is True
+    active_prompt = reply_obj._active_sys_msg()
+    assert "UNIVERSITAS METAMEDIA" not in active_prompt
+    assert "Alip" in active_prompt
+
+    # 2. Verify rigid scope filter is bypassed when custom persona is active
+    raw_draft = "Ini contoh script python print('hello')"
+    assert reply_obj._ReplyAgentUsecase__scope_filter_response("tolong buatkan kode python", raw_draft) == raw_draft
+
+    # 3. Verify broadcast_to_admins supports silent important_info (pause_ai_reply=False) & handoff (pause_ai_reply=True)
+    wa = WhatsAppIntegration.__new__(WhatsAppIntegration)
+    fake_db = _FakeDBAcess(allowed_actors=set())
+    fake_db.set_admins_data([AdminData(name="Owner", number="628111")])
+    wa.access_db = fake_db
+    sent_messages: list[tuple[str, str]] = []
+
+    def _fake_send(number: str, message: str, sender=None, hitl=True, reply_to_message_id=None):
+        sent_messages.append((number, message))
+        return SendMessageResponse(success=True, message="sent", status="sent", on_hold=False)
+
+    wa.request_send_message = _fake_send
+
+    silent_res = wa.requests_broadcast_to_admins(
+        "628999",
+        "Teman tanya jadwal ketemu jam 7 malam",
+        pause_ai_reply=False,
+        notify_type="important_info",
+    )
+    assert silent_res.success is True
+    assert silent_res.data["paused_ai_reply"] is False
+    assert silent_res.data["notify_type"] == "important_info"
+    assert "628999" not in fake_db.waiting
+    assert "Important Update" in sent_messages[-1][1]
+    assert "ACTIVE — silent notification" in sent_messages[-1][1]
+
+    handoff_res = wa.requests_broadcast_to_admins(
+        "628999",
+        "Butuh persetujuan transfer langsung",
+        pause_ai_reply=True,
+        notify_type="handoff",
+    )
+    assert handoff_res.success is True
+    assert handoff_res.data["paused_ai_reply"] is True
+    assert "628999" in fake_db.waiting
+    assert "PAUSED" in sent_messages[-1][1]
+
+
 if __name__ == "__main__":
     test_compose_system_message_and_skill_json()
     test_persona_store_crud_and_transfer()
     test_persona_assist_with_repair_and_sandbox()
     test_admin_harness_fail_closed_and_crud()
+    test_dynamic_reply_persona_and_broadcast_modes()
     print("ALL PERSONA & ADMIN HARNESS TESTS PASSED!")
