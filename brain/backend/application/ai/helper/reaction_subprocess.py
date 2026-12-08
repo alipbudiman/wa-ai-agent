@@ -9,7 +9,9 @@ Reads configuration from ``Config().get_bot_behavior_config()`` (Dashboard #12):
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import threading
 from typing import Optional
 
@@ -17,6 +19,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from backend.application.ai.ai import AI
+from backend.application.ai.helper import minimax_helper
 from config.ai_models import AgentProvidersAndModel
 from config.config import Config
 
@@ -39,8 +42,9 @@ class ReactionSubprocess:
         "You decide whether a WhatsApp assistant should add a single subtle emoji reaction "
         "to a chat message. React naturally like a human teammate when the message expresses "
         "a question, request, greeting, emotional tone, gratitude, celebration, agreement, humor, "
-        "or acknowledgment (e.g. '👍', '👀', '😄', '🙏', '🔥', '🎉', '❤️', '🤖'). "
-        "Return a single Unicode emoji (never text or multiple emojis), or should_react=False for spam/empty noise."
+        "or acknowledgment (e.g. 👍, 👀, 😄, 🙏, 🔥, 🎉, ❤️, 🤖). "
+        "Respond with ONLY a single Unicode emoji character, or the word NONE if no reaction is appropriate. "
+        "Do NOT output explanations or JSON."
     )
 
     def __init__(self, wa_integration=None):
@@ -61,8 +65,35 @@ class ReactionSubprocess:
             temperature=0.2,
             reasoning=False,
             providers=providers_override,
-            structured_output=ReactionDecision,
         )
+
+    @staticmethod
+    def _parse_emoji_output(raw_output: str) -> ReactionDecision:
+        cleaned = minimax_helper.strip_think(str(raw_output or "")).strip()
+        if not cleaned:
+            return ReactionDecision(should_react=False, emoji="")
+
+        # Handle JSON output gracefully if a model still replies with JSON.
+        if cleaned.startswith("{"):
+            try:
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, dict):
+                    if not parsed.get("should_react", True):
+                        return ReactionDecision(should_react=False, emoji="")
+                    cleaned = str(parsed.get("emoji") or "").strip()
+            except Exception:
+                pass
+
+        upper = cleaned.upper()
+        if upper in {"NONE", "NO", "FALSE", "NULL", "EMPTY", "-"}:
+            return ReactionDecision(should_react=False, emoji="")
+
+        # Extract the first non-ASCII emoji token (supports ZWJ sequences & variation selectors).
+        tokens = re.findall(r"[^\x00-\x7F\s]+", cleaned)
+        for tok in tokens:
+            if 1 <= len(tok) <= 8:
+                return ReactionDecision(should_react=True, emoji=tok)
+        return ReactionDecision(should_react=False, emoji="")
 
     def decide_reaction(self, text: str, direction: str) -> ReactionDecision:
         cfg = self.config.get_bot_behavior_config()
@@ -89,10 +120,13 @@ class ReactionSubprocess:
                     ),
                 ]
             )
-            if isinstance(result, ReactionDecision):
-                emoji = (result.emoji or "").strip()
-                if result.should_react and emoji and len(emoji) <= 8:
-                    return ReactionDecision(should_react=True, emoji=emoji)
+            content = getattr(result, "content", result)
+            if isinstance(content, list):
+                content = " ".join(
+                    part.get("text", "") if isinstance(part, dict) else str(part)
+                    for part in content
+                )
+            return self._parse_emoji_output(str(content or ""))
         except Exception as exc:
             logger.warning("ReactionSubprocess LLM decision failed (non-blocking): %s", exc)
         return ReactionDecision(should_react=False, emoji="")
