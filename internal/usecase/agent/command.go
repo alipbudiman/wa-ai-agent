@@ -18,6 +18,7 @@ import (
 	"github.com/alipbudiman/wa-ai-agent.git/skilldev"
 	"github.com/sashabaranov/go-openai"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"google.golang.org/protobuf/proto"
 )
@@ -651,13 +652,79 @@ func (h *Agents) About(args CommandArgs) {
 	}
 }
 
+func (h *Agents) pendingCollectionName() string {
+	if h != nil && strings.TrimSpace(h.config.App.Manager.TemplateMsgCollectionName) != "" {
+		return strings.TrimSpace(h.config.App.Manager.TemplateMsgCollectionName)
+	}
+	return "tmp_messages"
+}
+
+// pendingUserCandidates returns all possible MongoDB `tmp_messages.user` keys for the
+// current chat so personal DMs work seamlessly regardless of whether WhatsApp delivered
+// the incoming event with a LID JID (@lid) while Brain stored the pending record under
+// the resolved phone-number JID (@s.whatsapp.net).
+func (h *Agents) pendingUserCandidates(args CommandArgs) []string {
+	if args.Evt == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 6)
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+
+	add(args.Evt.Info.Chat.String())
+	add(args.Evt.Info.Chat.ToNonAD().String())
+	if args.Evt.Info.Chat.Server != types.GroupServer {
+		resolved := h.resolveSender(args.Evt)
+		add(resolved.String())
+		add(resolved.ToNonAD().String())
+		add(resolved.User)
+		add(args.Evt.Info.Sender.String())
+		add(args.Evt.Info.Sender.ToNonAD().String())
+	}
+	return out
+}
+
+func (h *Agents) pendingLookupFilter(args CommandArgs, parameter string) bson.M {
+	candidates := h.pendingUserCandidates(args)
+	if len(candidates) <= 1 {
+		user := ""
+		if len(candidates) == 1 {
+			user = candidates[0]
+		}
+		return bson.M{"user": user, "parameter": parameter}
+	}
+	return bson.M{"user": bson.M{"$in": candidates}, "parameter": parameter}
+}
+
+func (h *Agents) requesterThreadChatJID(args CommandArgs, resolvedSender types.JID) string {
+	if args.Evt != nil && args.Evt.Info.Chat.Server == types.GroupServer {
+		return args.Evt.Info.Chat.ToNonAD().String()
+	}
+	if !resolvedSender.IsEmpty() {
+		return resolvedSender.ToNonAD().String()
+	}
+	if args.Evt != nil {
+		return args.Evt.Info.Chat.ToNonAD().String()
+	}
+	return ""
+}
+
 func (h *Agents) GetPendingMessage(args CommandArgs) {
 	var pending_msg AgentOnHoldMessage
-	filter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_message"}
+	filter := h.pendingLookupFilter(args, "send_message")
 	err := databases.MongoManager.FindOne(
 		h.config.Databases.MongoDB.DBAlias,
 		h.config.Databases.MongoDB.DBName,
-		"tmp_messages",
+		h.pendingCollectionName(),
 		filter,
 		&pending_msg,
 	)
@@ -703,11 +770,11 @@ func (h *Agents) SendPendingMessageFromAgent(args CommandArgs) {
 		return
 	}
 	var pending_msg AgentOnHoldMessage
-	filter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_message"}
+	filter := h.pendingLookupFilter(args, "send_message")
 	err = databases.MongoManager.FindOne(
 		h.config.Databases.MongoDB.DBAlias,
 		h.config.Databases.MongoDB.DBName,
-		"tmp_messages",
+		h.pendingCollectionName(),
 		filter,
 		&pending_msg,
 	)
@@ -750,11 +817,14 @@ func (h *Agents) SendPendingMessageFromAgent(args CommandArgs) {
 	}
 
 	// Clear the pending message after sending
-	delete_filter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_message"}
+	delete_filter := h.pendingLookupFilter(args, "send_message")
+	if pending_msg.User != "" {
+		delete_filter = bson.M{"user": pending_msg.User, "parameter": "send_message"}
+	}
 	results, err := databases.MongoManager.DeleteOne(
 		h.config.Databases.MongoDB.DBAlias,
 		h.config.Databases.MongoDB.DBName,
-		"tmp_messages",
+		h.pendingCollectionName(),
 		delete_filter,
 	)
 	if err != nil {
@@ -817,7 +887,7 @@ func (h *Agents) SendPendingMessageFromAgent(args CommandArgs) {
 	// Keep peer-to-peer link between authorized requester and receiver so replies
 	// are proactively routed back even when auto-reply-config is OFF.
 	h.registerPeerRelayOutbound(
-		args.Evt.Info.Chat.ToNonAD().String(),
+		h.requesterThreadChatJID(args, resolvedSender),
 		resolvedSender.ToNonAD().String(),
 		args.Evt.Info.PushName,
 		new_jid.ToNonAD().String(),
@@ -883,11 +953,11 @@ func (h *Agents) SendPendingMessageFromAgent(args CommandArgs) {
 
 func (h *Agents) UnsendPendingMessageFromAgent(args CommandArgs) {
 	var pending_msg AgentOnHoldMessage
-	filter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_message"}
+	filter := h.pendingLookupFilter(args, "send_message")
 	err := databases.MongoManager.FindOne(
 		h.config.Databases.MongoDB.DBAlias,
 		h.config.Databases.MongoDB.DBName,
-		h.config.App.Manager.TemplateMsgCollectionName,
+		h.pendingCollectionName(),
 		filter,
 		&pending_msg,
 	)
@@ -909,11 +979,14 @@ func (h *Agents) UnsendPendingMessageFromAgent(args CommandArgs) {
 		return
 	}
 
-	deleteFilter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_message"}
+	deleteFilter := h.pendingLookupFilter(args, "send_message")
+	if pending_msg.User != "" {
+		deleteFilter = bson.M{"user": pending_msg.User, "parameter": "send_message"}
+	}
 	results, err := databases.MongoManager.DeleteOne(
 		h.config.Databases.MongoDB.DBAlias,
 		h.config.Databases.MongoDB.DBName,
-		h.config.App.Manager.TemplateMsgCollectionName,
+		h.pendingCollectionName(),
 		deleteFilter,
 	)
 	if err != nil {
@@ -980,11 +1053,11 @@ func (h *Agents) UnsendPendingMessageFromAgent(args CommandArgs) {
 
 func (h *Agents) GetPendingFile(args CommandArgs) {
 	var pending_file AgentOnHoldFile
-	filter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_file"}
+	filter := h.pendingLookupFilter(args, "send_file")
 	err := databases.MongoManager.FindOne(
 		h.config.Databases.MongoDB.DBAlias,
 		h.config.Databases.MongoDB.DBName,
-		"tmp_messages",
+		h.pendingCollectionName(),
 		filter,
 		&pending_file,
 	)
@@ -1039,11 +1112,11 @@ func (h *Agents) SendPendingFileFromAgent(args CommandArgs) {
 			return
 		}
 		var pending_file AgentOnHoldFile
-		filter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_file"}
+		filter := h.pendingLookupFilter(args, "send_file")
 		err = databases.MongoManager.FindOne(
 			h.config.Databases.MongoDB.DBAlias,
 			h.config.Databases.MongoDB.DBName,
-			"tmp_messages",
+			h.pendingCollectionName(),
 			filter,
 			&pending_file,
 		)
@@ -1095,11 +1168,14 @@ func (h *Agents) SendPendingFileFromAgent(args CommandArgs) {
 		}
 
 		// Clear the pending file after sending
-		delete_filter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_file"}
+		delete_filter := h.pendingLookupFilter(args, "send_file")
+		if pending_file.User != "" {
+			delete_filter = bson.M{"user": pending_file.User, "parameter": "send_file"}
+		}
 		results, err := databases.MongoManager.DeleteOne(
 			h.config.Databases.MongoDB.DBAlias,
 			h.config.Databases.MongoDB.DBName,
-			"tmp_messages",
+			h.pendingCollectionName(),
 			delete_filter,
 		)
 		if err != nil {
@@ -1165,7 +1241,7 @@ func (h *Agents) SendPendingFileFromAgent(args CommandArgs) {
 			fileSummary = fmt.Sprintf("[File sent: %s]", pending_file.PendingFile)
 		}
 		h.registerPeerRelayOutbound(
-			args.Evt.Info.Chat.ToNonAD().String(),
+			h.requesterThreadChatJID(args, resolvedSender),
 			resolvedSender.ToNonAD().String(),
 			args.Evt.Info.PushName,
 			new_jid.ToNonAD().String(),
@@ -1232,11 +1308,11 @@ func (h *Agents) SendPendingFileFromAgent(args CommandArgs) {
 
 func (h *Agents) UnsendPendingFileFromAgent(args CommandArgs) {
 	var pending_file AgentOnHoldFile
-	filter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_file"}
+	filter := h.pendingLookupFilter(args, "send_file")
 	err := databases.MongoManager.FindOne(
 		h.config.Databases.MongoDB.DBAlias,
 		h.config.Databases.MongoDB.DBName,
-		h.config.App.Manager.TemplateMsgCollectionName,
+		h.pendingCollectionName(),
 		filter,
 		&pending_file,
 	)
@@ -1262,11 +1338,14 @@ func (h *Agents) UnsendPendingFileFromAgent(args CommandArgs) {
 		log.Printf("failed to delete file: %v", err)
 	}
 
-	deleteFilter := bson.M{"user": args.Evt.Info.Chat.String(), "parameter": "send_file"}
+	deleteFilter := h.pendingLookupFilter(args, "send_file")
+	if pending_file.User != "" {
+		deleteFilter = bson.M{"user": pending_file.User, "parameter": "send_file"}
+	}
 	results, err := databases.MongoManager.DeleteOne(
 		h.config.Databases.MongoDB.DBAlias,
 		h.config.Databases.MongoDB.DBName,
-		h.config.App.Manager.TemplateMsgCollectionName,
+		h.pendingCollectionName(),
 		deleteFilter,
 	)
 	if err != nil {

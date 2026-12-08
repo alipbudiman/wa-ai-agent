@@ -150,3 +150,35 @@ func TestPeerRelayProactiveAndFallbackDelivery(t *testing.T) {
 		t.Fatalf("expected requester mention in group fallback, got %+v", waStub.sentOpts[0].Mentions)
 	}
 }
+
+func TestPendingUserCandidatesIncludesResolvedPNForLIDPersonalChat(t *testing.T) {
+	ag := &Agents{}
+	lid := types.NewJID("112417094811899", types.HiddenUserServer)
+	pn := types.NewJID("6285156001234", types.DefaultUserServer)
+	args := CommandArgs{
+		Evt: &events.Message{
+			Info: types.MessageInfo{
+				MessageSource: types.MessageSource{
+					Chat:      lid,
+					Sender:    lid,
+					SenderAlt: pn,
+				},
+			},
+		},
+	}
+
+	candidates := ag.pendingUserCandidates(args)
+	foundPN := false
+	foundLID := false
+	for _, c := range candidates {
+		if c == "6285156001234@s.whatsapp.net" {
+			foundPN = true
+		}
+		if c == "112417094811899@lid" {
+			foundLID = true
+		}
+	}
+	if !foundPN || !foundLID {
+		t.Fatalf("expected both resolved PN and raw LID in pending candidates, got %v", candidates)
+	}
+}
