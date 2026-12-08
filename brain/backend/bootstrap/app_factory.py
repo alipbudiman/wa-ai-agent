@@ -3,7 +3,7 @@
 import logging
 from contextlib import asynccontextmanager
 
-from backend.interface.api.router import create_escalation_router, create_games_router, create_media_processing_router, create_peer_relay_router, create_scoring_agent
+from backend.interface.api.router import create_escalation_router, create_games_router, create_media_processing_router, create_peer_relay_router, create_persona_playground_router, create_scoring_agent
 from fastapi import FastAPI
 
 from backend.application.health import CheckHealthUseCase
@@ -142,6 +142,7 @@ def create_app() -> FastAPI:
     app.include_router(create_media_processing_router(), prefix="/api/v1")
     app.include_router(create_games_router(), prefix="/api/v1")
     app.include_router(create_peer_relay_router(chat_agent_usecase, reply_agent_usecase), prefix="/api/v1")
+    app.include_router(create_persona_playground_router(), prefix="/api/v1")
 
 
 

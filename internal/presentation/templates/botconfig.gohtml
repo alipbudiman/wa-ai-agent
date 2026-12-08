@@ -3,7 +3,7 @@
 <head>
 	<meta charset="UTF-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-	<title>Bot Configuration — WA AI Agent</title>
+	<title>Bot Configuration &amp; Persona Playground — WA AI Agent</title>
 	<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
 	<link rel="preconnect" href="https://fonts.googleapis.com" />
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,6 +15,7 @@
 			--color-panel: #151515;
 			--color-accent: #d4ed31;
 			--color-cyan: #00e5ff;
+			--color-danger: #ff5c5c;
 			--color-text: #f3f5f6;
 			--color-muted: #98a0a8;
 			--color-border: rgba(255, 255, 255, 0.1);
@@ -47,7 +48,7 @@
 		}
 		.section-desc {
 			color: var(--color-muted);
-			font-size: 0.9rem;
+			font-size: 0.88rem;
 		}
 		.form-control, .form-select {
 			background-color: #101010;
@@ -59,6 +60,9 @@
 			color: var(--color-text);
 			border-color: rgba(212, 237, 49, 0.7);
 			box-shadow: 0 0 0 0.2rem rgba(212, 237, 49, 0.15);
+		}
+		.form-control::placeholder {
+			color: rgba(152, 160, 168, 0.65);
 		}
 		.form-check-input:checked {
 			background-color: var(--color-accent);
@@ -75,6 +79,17 @@
 			background: rgba(212, 237, 49, 0.28);
 			color: #fff;
 		}
+		.btn-cyan {
+			background: linear-gradient(120deg, rgba(0, 229, 255, 0.18), rgba(0, 229, 255, 0.06));
+			border: 1px solid rgba(0, 229, 255, 0.55);
+			color: var(--color-cyan);
+			font-family: var(--font-mono);
+			font-weight: 600;
+		}
+		.btn-cyan:hover {
+			background: rgba(0, 229, 255, 0.24);
+			color: #fff;
+		}
 		.btn-back {
 			background: rgba(255, 255, 255, 0.05);
 			border: 1px solid var(--color-border);
@@ -84,6 +99,16 @@
 		.btn-back:hover {
 			border-color: var(--color-cyan);
 			color: var(--color-cyan);
+		}
+		.btn-danger-soft {
+			background: rgba(255, 92, 92, 0.12);
+			border: 1px solid rgba(255, 92, 92, 0.45);
+			color: #ff8080;
+			font-family: var(--font-mono);
+		}
+		.btn-danger-soft:hover {
+			background: rgba(255, 92, 92, 0.25);
+			color: #fff;
 		}
 		.status-toast {
 			position: fixed;
@@ -96,8 +121,9 @@
 			border: 1px solid rgba(212, 237, 49, 0.6);
 			color: var(--color-text);
 			font-family: var(--font-mono);
-			font-size: 0.86rem;
+			font-size: 0.84rem;
 			display: none;
+			max-width: 420px;
 		}
 		.badge-default-off {
 			font-family: var(--font-mono);
@@ -108,175 +134,527 @@
 			padding: 0.15rem 0.45rem;
 			border-radius: 6px;
 		}
+		/* Module Tabs */
+		.module-tabs {
+			display: flex;
+			gap: 0.65rem;
+			flex-wrap: wrap;
+		}
+		.module-tab-btn {
+			background: rgba(255, 255, 255, 0.04);
+			border: 1px solid var(--color-border);
+			color: var(--color-muted);
+			font-family: var(--font-mono);
+			font-size: 0.84rem;
+			padding: 0.65rem 1.1rem;
+			border-radius: 10px;
+			cursor: pointer;
+			transition: all 0.18s ease;
+		}
+		.module-tab-btn:hover {
+			border-color: rgba(212, 237, 49, 0.5);
+			color: var(--color-text);
+		}
+		.module-tab-btn.active {
+			background: rgba(212, 237, 49, 0.14);
+			border-color: var(--color-accent);
+			color: var(--color-accent);
+			font-weight: 700;
+		}
+		/* Agent selector pills */
+		.agent-pill {
+			display: inline-flex;
+			align-items: center;
+			gap: 0.5rem;
+			background: rgba(255, 255, 255, 0.04);
+			border: 1px solid var(--color-border);
+			color: var(--color-muted);
+			border-radius: 10px;
+			padding: 0.5rem 0.9rem;
+			font-family: var(--font-mono);
+			font-size: 0.82rem;
+			cursor: pointer;
+			transition: all 0.16s ease;
+		}
+		.agent-pill:hover {
+			border-color: rgba(0, 229, 255, 0.55);
+			color: var(--color-text);
+		}
+		.agent-pill.active {
+			background: rgba(0, 229, 255, 0.12);
+			border-color: var(--color-cyan);
+			color: var(--color-cyan);
+			font-weight: 700;
+		}
+		.agent-dot {
+			width: 8px;
+			height: 8px;
+			border-radius: 50%;
+			background: #555;
+		}
+		.agent-dot.on {
+			background: var(--color-accent);
+			box-shadow: 0 0 8px rgba(212, 237, 49, 0.7);
+		}
+		/* Playground Split Layout (KO DELVIN inspired) */
+		.pg-grid {
+			display: grid;
+			grid-template-columns: minmax(340px, 1.05fr) minmax(340px, 1fr);
+			gap: 1.25rem;
+			align-items: stretch;
+		}
+		@media (max-width: 991.98px) {
+			.pg-grid {
+				grid-template-columns: 1fr;
+			}
+		}
+		.pg-side-toggle {
+			display: inline-flex;
+			background: #0d0d0d;
+			border: 1px solid var(--color-border);
+			border-radius: 10px;
+			padding: 3px;
+			gap: 4px;
+		}
+		.pg-side-toggle button {
+			border: none;
+			background: transparent;
+			color: var(--color-muted);
+			font-family: var(--font-mono);
+			font-size: 0.78rem;
+			padding: 0.42rem 0.8rem;
+			border-radius: 7px;
+			cursor: pointer;
+		}
+		.pg-side-toggle button.active {
+			background: rgba(212, 237, 49, 0.18);
+			color: var(--color-accent);
+			font-weight: 700;
+		}
+		.pg-textarea {
+			font-family: var(--font-sans);
+			font-size: 0.9rem;
+			line-height: 1.48;
+			resize: vertical;
+		}
+		.pg-chat-box {
+			display: flex;
+			flex-direction: column;
+			min-height: 580px;
+			max-height: 760px;
+		}
+		.pg-chat-messages {
+			flex: 1;
+			overflow-y: auto;
+			padding: 1rem;
+			background: #0b0b0c;
+			border: 1px solid rgba(255, 255, 255, 0.08);
+			border-radius: 12px;
+			display: flex;
+			flex-direction: column;
+			gap: 0.75rem;
+		}
+		.pg-msg {
+			max-width: 88%;
+			padding: 0.7rem 0.9rem;
+			border-radius: 12px;
+			font-size: 0.9rem;
+			line-height: 1.48;
+			white-space: pre-wrap;
+			word-break: break-word;
+		}
+		.pg-msg.user {
+			align-self: flex-end;
+			background: rgba(212, 237, 49, 0.14);
+			border: 1px solid rgba(212, 237, 49, 0.4);
+			color: #f6fbcf;
+		}
+		.pg-msg.assistant {
+			align-self: flex-start;
+			background: rgba(255, 255, 255, 0.05);
+			border: 1px solid rgba(255, 255, 255, 0.12);
+			color: var(--color-text);
+		}
+		.pg-msg-meta {
+			font-family: var(--font-mono);
+			font-size: 0.7rem;
+			color: var(--color-muted);
+			margin-top: 0.35rem;
+		}
+		.skill-question-card {
+			background: rgba(0, 229, 255, 0.06);
+			border: 1px solid rgba(0, 229, 255, 0.25);
+			border-radius: 10px;
+			padding: 0.65rem 0.8rem;
+			margin-top: 0.5rem;
+		}
+		.skill-option-btn {
+			background: rgba(255, 255, 255, 0.06);
+			border: 1px solid rgba(0, 229, 255, 0.4);
+			color: var(--color-cyan);
+			font-size: 0.8rem;
+			padding: 0.28rem 0.6rem;
+			border-radius: 999px;
+			cursor: pointer;
+			margin: 0.2rem 0.25rem 0 0;
+		}
+		.skill-option-btn:hover {
+			background: rgba(0, 229, 255, 0.22);
+			color: #fff;
+		}
+		.skill-proposal-card {
+			background: rgba(212, 237, 49, 0.06);
+			border: 1px solid rgba(212, 237, 49, 0.4);
+			border-radius: 10px;
+			padding: 0.75rem;
+			margin-top: 0.6rem;
+			font-size: 0.82rem;
+		}
+		.skill-proposal-card h6 {
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			color: var(--color-accent);
+			margin-bottom: 0.25rem;
+			text-transform: uppercase;
+		}
+		.skill-proposal-pre {
+			background: rgba(0, 0, 0, 0.4);
+			border-radius: 6px;
+			padding: 0.45rem 0.6rem;
+			color: #e4e8ec;
+			margin-bottom: 0.5rem;
+			white-space: pre-wrap;
+			max-height: 110px;
+			overflow-y: auto;
+		}
+		.starter-chip {
+			background: rgba(255, 255, 255, 0.04);
+			border: 1px solid var(--color-border);
+			color: var(--color-muted);
+			font-size: 0.76rem;
+			padding: 0.25rem 0.6rem;
+			border-radius: 999px;
+			cursor: pointer;
+		}
+		.starter-chip:hover {
+			border-color: var(--color-accent);
+			color: var(--color-accent);
+		}
 	</style>
 </head>
 <body>
 	<div id="statusToast" class="status-toast" role="status" aria-live="polite"></div>
 
-	<main class="container py-4 py-lg-5">
+	<main class="container-xl py-4 py-lg-5">
 		<header class="panel p-3 p-lg-4 mb-4 d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3">
 			<div>
-				<div class="mono-label mb-1">// module 12 • bot configuration</div>
-				<h1 class="h4 mb-1">Bot Behavior &amp; Feature Configuration</h1>
-				<p class="section-desc mb-0">Atur notifikasi proses, LLM reaction subprocess, fitur media (Sticker/GIF/View-Once), STT/OCR engine, dan kebijakan memory/HITL.</p>
+				<div class="mono-label mb-1">// module 12 • bot configuration &amp; persona playground</div>
+				<h1 class="h4 mb-1">Bot Behavior, Agent Personas &amp; Skill Playground</h1>
+				<p class="section-desc mb-0">Atur perilaku bot, konfigurasi manual Persona / Roleplay / Instruksi untuk tiap agent &amp; sub-agent, bangun persona dengan AI Assistant, dan uji coba langsung di Sandbox.</p>
 			</div>
-			<div class="d-flex gap-2">
+			<div class="d-flex gap-2 flex-wrap">
 				<a href="/" class="btn btn-back">&larr; Hub</a>
-				<button id="saveBtn" type="button" class="btn btn-accent">Save Configuration</button>
+				<button id="saveBtn" type="button" class="btn btn-accent">Save Bot Config</button>
 			</div>
 		</header>
 
-		<form id="botConfigForm" class="row g-4">
-			<!-- 1. Process Notification & Reaction Subprocess -->
-			<div class="col-12 col-lg-6">
-				<section class="panel p-4 h-100">
-					<div class="mono-label mb-2">[ 01 ] Process Notification &amp; AI Reactions</div>
-					<p class="section-desc mb-3">Tentukan bagaimana bot memberi sinyal saat memproses permintaan dan apakah subprocess LLM ringan aktif untuk reaksi ekspresif.</p>
+		<!-- Module 12 Section Tabs -->
+		<div class="module-tabs mb-4" role="tablist">
+			<button type="button" class="module-tab-btn active" data-tab="behavior">[ 01 ] Bot Behavior &amp; Features</button>
+			<button type="button" class="module-tab-btn" data-tab="personas">[ 02 ] Agent Personas &amp; Playground Studio</button>
+		</div>
 
-					<div class="mb-3">
-						<label for="processNotificationMode" class="form-label fw-semibold">Process Notification Mode</label>
-						<select id="processNotificationMode" class="form-select">
-							<option value="message">Message ("⏳ Processing your request...")</option>
-							<option value="reaction">Reaction Emoji (⏳ → ✅ / ❌, lebih bersih)</option>
-							<option value="off">Full Off (Silent + Typing indicator saja)</option>
-						</select>
-					</div>
+		<!-- TAB 1: BOT BEHAVIOR & FEATURES (EXISTING MODULE 12) -->
+		<div id="tab-behavior">
+			<form id="botConfigForm" class="row g-4">
+				<!-- 1. Process Notification & Reaction Subprocess -->
+				<div class="col-12 col-lg-6">
+					<section class="panel p-4 h-100">
+						<div class="mono-label mb-2">[ 01 ] Process Notification &amp; AI Reactions</div>
+						<p class="section-desc mb-3">Tentukan bagaimana bot memberi sinyal saat memproses permintaan dan apakah subprocess LLM ringan aktif untuk reaksi ekspresif.</p>
 
-					<hr class="border-secondary opacity-25 my-3" />
-
-					<div class="form-check form-switch mb-3">
-						<input class="form-check-input" type="checkbox" id="aiReactionEnabled" />
-						<label class="form-check-label fw-semibold" for="aiReactionEnabled">Enable AI Expressive Reaction Subprocess (Async)</label>
-						<div class="section-desc">Menjalankan subprocess LLM non-reasoning secara async (tanpa memperlambat balasan utama) khusus untuk pesan yang ditujukan ke bot.</div>
-					</div>
-
-					<div class="row g-3">
-						<div class="col-md-4">
-							<label for="aiReactionScope" class="form-label">Reaction Scope</label>
-							<select id="aiReactionScope" class="form-select">
-								<option value="both">Input &amp; Output</option>
-								<option value="input_only">Input Only</option>
-								<option value="output_only">Output Only</option>
+						<div class="mb-3">
+							<label for="processNotificationMode" class="form-label fw-semibold">Process Notification Mode</label>
+							<select id="processNotificationMode" class="form-select">
+								<option value="message">Message ("⏳ Processing your request...")</option>
+								<option value="reaction">Reaction Emoji (⏳ → ✅ / ❌, lebih bersih)</option>
+								<option value="off">Full Off (Silent + Typing indicator saja)</option>
 							</select>
 						</div>
-						<div class="col-md-4">
-							<label for="aiReactionProvider" class="form-label">Provider</label>
-							<select id="aiReactionProvider" class="form-select">
-								<option value="default">default (Active)</option>
-								<option value="ollama">ollama</option>
-								<option value="openrouter">openrouter</option>
-								<option value="openai">openai</option>
-								<option value="google">google</option>
-								<option value="anthropic">anthropic</option>
-								<option value="nvidia">nvidia</option>
-								<option value="minimax">minimax</option>
-							</select>
+
+						<hr class="border-secondary opacity-25 my-3" />
+
+						<div class="form-check form-switch mb-3">
+							<input class="form-check-input" type="checkbox" id="aiReactionEnabled" />
+							<label class="form-check-label fw-semibold" for="aiReactionEnabled">Enable AI Expressive Reaction Subprocess (Async)</label>
+							<div class="section-desc">Menjalankan subprocess LLM non-reasoning secara async (tanpa memperlambat balasan utama) khusus untuk pesan yang ditujukan ke bot.</div>
 						</div>
-						<div class="col-md-4">
-							<label for="aiReactionModel" class="form-label">Model Name</label>
-							<input id="aiReactionModel" type="text" class="form-control" placeholder="default" />
+
+						<div class="row g-3">
+							<div class="col-md-4">
+								<label for="aiReactionScope" class="form-label">Reaction Scope</label>
+								<select id="aiReactionScope" class="form-select">
+									<option value="both">Input &amp; Output</option>
+									<option value="input_only">Input Only</option>
+									<option value="output_only">Output Only</option>
+								</select>
+							</div>
+							<div class="col-md-4">
+								<label for="aiReactionProvider" class="form-label">Provider</label>
+								<select id="aiReactionProvider" class="form-select">
+									<option value="default">default (Active)</option>
+									<option value="ollama">ollama</option>
+									<option value="openrouter">openrouter</option>
+									<option value="openai">openai</option>
+									<option value="google">google</option>
+									<option value="anthropic">anthropic</option>
+									<option value="nvidia">nvidia</option>
+									<option value="minimax">minimax</option>
+								</select>
+							</div>
+							<div class="col-md-4">
+								<label for="aiReactionModel" class="form-label">Model Name</label>
+								<input id="aiReactionModel" type="text" class="form-control" placeholder="default" />
+							</div>
+						</div>
+					</section>
+				</div>
+
+				<!-- 2. Media Capabilities (Sticker, GIF, View-Once) -->
+				<div class="col-12 col-lg-6">
+					<section class="panel p-4 h-100">
+						<div class="mono-label mb-2">[ 02 ] Media Capabilities &amp; Context Memory</div>
+						<p class="section-desc mb-3">Kontrol izin AI agent untuk membuat, mengelola (CRUD context memory), dan mengirim media ekspresif. Dapat juga diubah lewat direct command atau chat admin.</p>
+
+						<div class="form-check form-switch mb-3">
+							<input class="form-check-input" type="checkbox" id="stickerFeatureEnabled" />
+							<label class="form-check-label fw-semibold" for="stickerFeatureEnabled">
+								Sticker CRUD &amp; Context Memory <span class="badge-default-off ms-1">default OFF</span>
+							</label>
+							<div class="section-desc">Izinkan agent membuat, menyimpan, memilih, dan mengirim Sticker (<code>/sticker-mode on|off</code>).</div>
+						</div>
+
+						<div class="form-check form-switch mb-3">
+							<input class="form-check-input" type="checkbox" id="gifFeatureEnabled" />
+							<label class="form-check-label fw-semibold" for="gifFeatureEnabled">
+								GIF Playback &amp; Context Memory <span class="badge-default-off ms-1">default OFF</span>
+							</label>
+							<div class="section-desc">Izinkan agent mengelola dan mengirim GIF Playback (<code>/gif-mode on|off</code>).</div>
+						</div>
+
+						<div class="form-check form-switch mb-2">
+							<input class="form-check-input" type="checkbox" id="viewOnceFeatureEnabled" />
+							<label class="form-check-label fw-semibold" for="viewOnceFeatureEnabled">
+								View-Once Media <span class="badge-default-off ms-1">default OFF</span>
+							</label>
+							<div class="section-desc">Izinkan agent mengirim gambar/video sekali lihat (<code>/viewonce-mode on|off</code>).</div>
+						</div>
+					</section>
+				</div>
+
+				<!-- 3. STT & OCR / Vision Engine -->
+				<div class="col-12 col-lg-6">
+					<section class="panel p-4 h-100">
+						<div class="mono-label mb-2">[ 03 ] Audio-to-Text (STT) &amp; OCR / Vision Engine</div>
+						<p class="section-desc mb-3">Default berjalan <strong>lokal</strong> (faster-whisper + Tesseract). Aktifkan mode API untuk memakai provider cloud aktif dengan auto-fallback lokal saat offline.</p>
+
+						<div class="row g-3">
+							<div class="col-md-6">
+								<label for="sttMode" class="form-label fw-semibold">Voice Note STT Engine</label>
+								<select id="sttMode" class="form-select">
+									<option value="local">Local (faster-whisper — Default)</option>
+									<option value="api">API (OpenAI/Gemini + Local Fallback)</option>
+								</select>
+							</div>
+							<div class="col-md-6">
+								<label for="ocrVisionMode" class="form-label fw-semibold">Image OCR / Vision Engine</label>
+								<select id="ocrVisionMode" class="form-select">
+									<option value="local">Local (Tesseract OCR — Default)</option>
+									<option value="api">API (Multimodal LLM + Local Fallback)</option>
+								</select>
+							</div>
+						</div>
+					</section>
+				</div>
+
+				<!-- 4. Memory Retention, Polls & Group HITL Defaults -->
+				<div class="col-12 col-lg-6">
+					<section class="panel p-4 h-100">
+						<div class="mono-label mb-2">[ 04 ] Memory Retention, Poll &amp; Group HITL Defaults</div>
+						<p class="section-desc mb-3">Nilai default TTL untuk Group Event Memory &amp; Anti-Unsend, durasi Poll, serta mode konfirmasi (HITL) aksi grup.</p>
+
+						<div class="row g-3 mb-3">
+							<div class="col-md-4">
+								<label for="antiUnsendMediaTTLDays" class="form-label">Media TTL (days)</label>
+								<input id="antiUnsendMediaTTLDays" type="number" min="1" max="365" class="form-control" />
+							</div>
+							<div class="col-md-4">
+								<label for="groupMemoryTTLDays" class="form-label">Event Log TTL (days)</label>
+								<input id="groupMemoryTTLDays" type="number" min="1" max="365" class="form-control" />
+							</div>
+							<div class="col-md-4">
+								<label for="pollDefaultTimeoutMinutes" class="form-label">Poll Timeout (min)</label>
+								<input id="pollDefaultTimeoutMinutes" type="number" min="1" max="1440" class="form-control" />
+							</div>
+						</div>
+
+						<div class="row g-3">
+							<div class="col-md-6">
+								<label for="defaultGroupMemberHITL" class="form-label">Group Member Action HITL</label>
+								<select id="defaultGroupMemberHITL" class="form-select">
+									<option value="manual">Manual Confirmation (HITL)</option>
+									<option value="auto">Auto Execute (No Hold)</option>
+								</select>
+							</div>
+							<div class="col-md-6">
+								<label for="defaultGroupSettingsHITL" class="form-label">Group Settings Action HITL</label>
+								<select id="defaultGroupSettingsHITL" class="form-select">
+									<option value="manual">Manual Confirmation (HITL)</option>
+									<option value="auto">Auto Execute (No Hold)</option>
+								</select>
+							</div>
+						</div>
+					</section>
+				</div>
+			</form>
+		</div>
+
+		<!-- TAB 2: PER-AGENT PERSONAS & PLAYGROUND STUDIO (KO DELVIN INSPIRED) -->
+		<div id="tab-personas" class="d-none">
+			<!-- Agent Selector Bar -->
+			<section class="panel p-3 p-lg-4 mb-4">
+				<div class="d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-3">
+					<div>
+						<div class="mono-label mb-2">// select agent &amp; sub-agent persona</div>
+						<div class="d-flex flex-wrap gap-2" id="agentSelectorBar">
+							<button type="button" class="agent-pill active" data-agent="main"><span class="agent-dot" id="dot-main"></span> Main Agent</button>
+							<button type="button" class="agent-pill" data-agent="reply"><span class="agent-dot" id="dot-reply"></span> Reply Agent</button>
+							<button type="button" class="agent-pill" data-agent="research"><span class="agent-dot" id="dot-research"></span> Research Agent</button>
+							<button type="button" class="agent-pill" data-agent="code"><span class="agent-dot" id="dot-code"></span> Code Agent</button>
+						</div>
+					</div>
+					<div class="text-lg-end">
+						<div id="activeAgentDesc" class="section-desc">Memuat deskripsi agent...</div>
+						<div id="activeAgentUpdated" class="mono-label mt-1" style="font-size:0.7rem;color:var(--color-muted);"></div>
+					</div>
+				</div>
+			</section>
+
+			<!-- Split Playground Layout -->
+			<div class="pg-grid">
+				<!-- LEFT: Manual Config + Skill AI Builder -->
+				<section class="panel p-3 p-lg-4 d-flex flex-column gap-3">
+					<div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+						<div class="pg-side-toggle" role="tablist">
+							<button type="button" class="active" data-sideview="editor">Manual Config</button>
+							<button type="button" data-sideview="assist">✨ Bantu Susun Persona</button>
+						</div>
+						<div class="form-check form-switch m-0">
+							<input class="form-check-input" type="checkbox" id="personaEnabled" />
+							<label class="form-check-label small fw-semibold" for="personaEnabled">Aktif Live</label>
+						</div>
+					</div>
+
+					<!-- VIEW A: MANUAL EDITOR -->
+					<div id="sideViewEditor" class="d-flex flex-column gap-3">
+						<!-- Preset Loader -->
+						<div class="d-flex gap-2 align-items-center">
+							<select id="presetSelect" class="form-select form-select-sm"></select>
+							<button type="button" id="applyPresetBtn" class="btn btn-sm btn-cyan text-nowrap">Apply Preset</button>
+						</div>
+
+						<!-- 3-Field Structured Skill Group -->
+						<div>
+							<label for="personaField" class="form-label fw-semibold mb-1">Persona <span class="section-desc">(Identitas, karakter, nada bahasa)</span></label>
+							<textarea id="personaField" rows="3" class="form-control pg-textarea" placeholder="Contoh: Kamu adalah Customer Service yang ramah, empatik, dan menggunakan Bahasa Indonesia natural..."></textarea>
+						</div>
+
+						<div>
+							<label for="roleplayField" class="form-label fw-semibold mb-1">Peran &amp; Roleplay <span class="section-desc">(Peran nyata, konteks bisnis, audiens)</span></label>
+							<textarea id="roleplayField" rows="3" class="form-control pg-textarea" placeholder="Contoh: Berperan sebagai asisten penjualan resmi yang membantu pelanggan memilih produk dari katalog..."></textarea>
+						</div>
+
+						<div>
+							<label for="instructionField" class="form-label fw-semibold mb-1">Instruksi <span class="section-desc">(SOP bernomor, batasan, aturan RAG &amp; eskalasi)</span></label>
+							<textarea id="instructionField" rows="6" class="form-control pg-textarea" placeholder="Contoh:&#10;1. Jawab berdasarkan Knowledge Base (RAG) dan katalog.&#10;2. Jangan mengarang harga atau promo.&#10;3. Jika komplain berat, eskalasikan ke admin."></textarea>
+						</div>
+
+						<!-- Save & Reset Actions -->
+						<div class="d-flex flex-wrap gap-2">
+							<button type="button" id="savePersonaBtn" class="btn btn-accent flex-grow-1">Save Persona Live</button>
+							<button type="button" id="resetPersonaBtn" class="btn btn-danger-soft">Reset Default</button>
+						</div>
+
+						<hr class="border-secondary opacity-25 my-1" />
+
+						<!-- Skill JSON Export / Import & Transfer -->
+						<div>
+							<div class="mono-label mb-2" style="font-size:0.72rem;">Skill File (JSON v1) &amp; Transfer</div>
+							<div class="d-flex flex-wrap gap-2 mb-2">
+								<button type="button" id="exportSkillBtn" class="btn btn-sm btn-back">Export JSON</button>
+								<button type="button" id="importSkillBtn" class="btn btn-sm btn-back">Import JSON</button>
+								<input type="file" id="importSkillFile" accept="application/json,.json" class="d-none" />
+							</div>
+							<div class="d-flex gap-2 align-items-center">
+								<select id="transferTargetSelect" class="form-select form-select-sm">
+									<option value="main">Salin ke: Main Agent</option>
+									<option value="reply">Salin ke: Reply Agent</option>
+									<option value="research">Salin ke: Research Agent</option>
+									<option value="code">Salin ke: Code Agent</option>
+								</select>
+								<button type="button" id="transferPersonaBtn" class="btn btn-sm btn-back text-nowrap">Transfer</button>
+							</div>
+						</div>
+					</div>
+
+					<!-- VIEW B: AI SKILL / PERSONA BUILDER (KO DELVIN ASSIST) -->
+					<div id="sideViewAssist" class="d-none flex-column gap-2" style="min-height:520px;">
+						<div class="section-desc">Ceritakan kebutuhan bisnis/peran agent ini. AI Persona Architect akan merekomendasikan dan menyusun <strong>Persona + Roleplay + Instruksi</strong> siap pakai.</div>
+						<div class="d-flex flex-wrap gap-1 mb-1">
+							<button type="button" class="starter-chip" data-assist-prompt="Rekomendasikan dan buatkan persona lengkap terbaik untuk agent ini.">✨ Rekomendasikan Persona</button>
+							<button type="button" class="starter-chip" data-assist-prompt="Review persona saat ini dan perbaiki supaya lebih tajam, natural untuk WhatsApp, dan anti-halusinasi.">🔍 Audit &amp; Perbaiki</button>
+							<button type="button" class="starter-chip" data-assist-prompt="Buatkan persona CS ramah & solutif untuk toko online yang fokus konversi dan eskalasi sopan ke admin.">🛍️ CS Toko Online</button>
+						</div>
+						<div id="assistMessages" class="pg-chat-messages" style="min-height:330px;max-height:460px;">
+							<div class="pg-msg assistant">Halo! Saya AI Persona Architect. Ceritakan bisnis, audiens, dan gaya bicara yang kamu mau untuk agent ini — nanti saya susunkan Persona, Roleplay, dan Instruksi SOP yang bisa langsung diterapkan dalam 1 klik.</div>
+						</div>
+						<div class="d-flex gap-2 mt-1">
+							<input id="assistInput" type="text" class="form-control" placeholder="Contoh: Buat reply agent ramah untuk klinik gigi, jawab dari RAG..." />
+							<button type="button" id="assistSendBtn" class="btn btn-cyan text-nowrap">Susun</button>
+						</div>
+						<div class="d-flex justify-content-end">
+							<button type="button" id="assistClearBtn" class="btn btn-sm btn-link text-secondary p-0" style="font-family:var(--font-mono);font-size:0.75rem;">Reset obrolan builder</button>
 						</div>
 					</div>
 				</section>
-			</div>
 
-			<!-- 2. Media Capabilities (Sticker, GIF, View-Once) -->
-			<div class="col-12 col-lg-6">
-				<section class="panel p-4 h-100">
-					<div class="mono-label mb-2">[ 02 ] Media Capabilities &amp; Context Memory</div>
-					<p class="section-desc mb-3">Kontrol izin AI agent untuk membuat, mengelola (CRUD context memory), dan mengirim media ekspresif. Dapat juga diubah lewat direct command.</p>
-
-					<div class="form-check form-switch mb-3">
-						<input class="form-check-input" type="checkbox" id="stickerFeatureEnabled" />
-						<label class="form-check-label fw-semibold" for="stickerFeatureEnabled">
-							Sticker CRUD &amp; Context Memory <span class="badge-default-off ms-1">default OFF</span>
-						</label>
-						<div class="section-desc">Izinkan agent membuat, menyimpan, memilih, dan mengirim Sticker (<code>/sticker-mode on|off</code>).</div>
+				<!-- RIGHT: LIVE SANDBOX TEST CHAT -->
+				<section class="panel p-3 p-lg-4 pg-chat-box">
+					<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+						<div>
+							<div class="mono-label mb-0">// sandbox test chat (<span id="sandboxAgentLabel">main</span>)</div>
+							<div class="section-desc" style="font-size:0.8rem;">Menguji langsung draft Persona + Roleplay + Instruksi di editor kiri tanpa memengaruhi chat WhatsApp live.</div>
+						</div>
+						<div class="d-flex align-items-center gap-3">
+							<div class="form-check form-switch m-0">
+								<input class="form-check-input" type="checkbox" id="sandboxUseRag" checked />
+								<label class="form-check-label small" for="sandboxUseRag">RAG</label>
+							</div>
+							<button type="button" id="sandboxClearBtn" class="btn btn-sm btn-back">Clear</button>
+						</div>
 					</div>
 
-					<div class="form-check form-switch mb-3">
-						<input class="form-check-input" type="checkbox" id="gifFeatureEnabled" />
-						<label class="form-check-label fw-semibold" for="gifFeatureEnabled">
-							GIF Playback &amp; Context Memory <span class="badge-default-off ms-1">default OFF</span>
-						</label>
-						<div class="section-desc">Izinkan agent mengelola dan mengirim GIF Playback (<code>/gif-mode on|off</code>).</div>
+					<div id="sandboxMessages" class="pg-chat-messages mb-3">
+						<div class="pg-msg assistant">Sandbox siap! Ketik pesan simulasi di bawah untuk menguji bagaimana agent merespons dengan draft Persona, Peran &amp; Roleplay, dan Instruksi saat ini.</div>
 					</div>
 
-					<div class="form-check form-switch mb-2">
-						<input class="form-check-input" type="checkbox" id="viewOnceFeatureEnabled" />
-						<label class="form-check-label fw-semibold" for="viewOnceFeatureEnabled">
-							View-Once Media <span class="badge-default-off ms-1">default OFF</span>
-						</label>
-						<div class="section-desc">Izinkan agent mengirim gambar/video sekali lihat (<code>/viewonce-mode on|off</code>).</div>
+					<div class="d-flex gap-2">
+						<input id="sandboxInput" type="text" class="form-control" placeholder="Ketik pesan uji coba ke agent..." />
+						<button type="button" id="sandboxSendBtn" class="btn btn-accent text-nowrap">Send Test</button>
 					</div>
 				</section>
 			</div>
-
-			<!-- 3. STT & OCR / Vision Engine -->
-			<div class="col-12 col-lg-6">
-				<section class="panel p-4 h-100">
-					<div class="mono-label mb-2">[ 03 ] Audio-to-Text (STT) &amp; OCR / Vision Engine</div>
-					<p class="section-desc mb-3">Default berjalan <strong>lokal</strong> (faster-whisper + Tesseract). Aktifkan mode API untuk memakai provider cloud aktif dengan auto-fallback lokal saat offline.</p>
-
-					<div class="row g-3">
-						<div class="col-md-6">
-							<label for="sttMode" class="form-label fw-semibold">Voice Note STT Engine</label>
-							<select id="sttMode" class="form-select">
-								<option value="local">Local (faster-whisper — Default)</option>
-								<option value="api">API (OpenAI/Gemini + Local Fallback)</option>
-							</select>
-						</div>
-						<div class="col-md-6">
-							<label for="ocrVisionMode" class="form-label fw-semibold">Image OCR / Vision Engine</label>
-							<select id="ocrVisionMode" class="form-select">
-								<option value="local">Local (Tesseract OCR — Default)</option>
-								<option value="api">API (Multimodal LLM + Local Fallback)</option>
-							</select>
-						</div>
-					</div>
-				</section>
-			</div>
-
-			<!-- 4. Memory Retention, Polls & Group HITL Defaults -->
-			<div class="col-12 col-lg-6">
-				<section class="panel p-4 h-100">
-					<div class="mono-label mb-2">[ 04 ] Memory Retention, Poll &amp; Group HITL Defaults</div>
-					<p class="section-desc mb-3">Nilai default TTL untuk Group Event Memory &amp; Anti-Unsend, durasi Poll, serta mode konfirmasi (HITL) aksi grup.</p>
-
-					<div class="row g-3 mb-3">
-						<div class="col-md-4">
-							<label for="antiUnsendMediaTTLDays" class="form-label">Media TTL (days)</label>
-							<input id="antiUnsendMediaTTLDays" type="number" min="1" max="365" class="form-control" />
-						</div>
-						<div class="col-md-4">
-							<label for="groupMemoryTTLDays" class="form-label">Event Log TTL (days)</label>
-							<input id="groupMemoryTTLDays" type="number" min="1" max="365" class="form-control" />
-						</div>
-						<div class="col-md-4">
-							<label for="pollDefaultTimeoutMinutes" class="form-label">Poll Timeout (min)</label>
-							<input id="pollDefaultTimeoutMinutes" type="number" min="1" max="1440" class="form-control" />
-						</div>
-					</div>
-
-					<div class="row g-3">
-						<div class="col-md-6">
-							<label for="defaultGroupMemberHITL" class="form-label">Group Member Action HITL</label>
-							<select id="defaultGroupMemberHITL" class="form-select">
-								<option value="manual">Manual Confirmation (HITL)</option>
-								<option value="auto">Auto Execute (No Hold)</option>
-							</select>
-						</div>
-						<div class="col-md-6">
-							<label for="defaultGroupSettingsHITL" class="form-label">Group Settings Action HITL</label>
-							<select id="defaultGroupSettingsHITL" class="form-select">
-								<option value="manual">Manual Confirmation (HITL)</option>
-								<option value="auto">Auto Execute (No Hold)</option>
-							</select>
-						</div>
-					</div>
-				</section>
-			</div>
-		</form>
+		</div>
 	</main>
 
 	<script>
@@ -289,9 +667,25 @@
 			toast.style.borderColor = isError ? "#ff5c5c" : "rgba(212, 237, 49, 0.7)";
 			toast.style.display = "block";
 			clearTimeout(window.__toastTimer);
-			window.__toastTimer = setTimeout(() => { toast.style.display = "none"; }, 3200);
+			window.__toastTimer = setTimeout(() => { toast.style.display = "none"; }, 3400);
 		}
 
+		// ---------------- MODULE TABS ----------------
+		document.querySelectorAll(".module-tab-btn").forEach(btn => {
+			btn.addEventListener("click", () => {
+				document.querySelectorAll(".module-tab-btn").forEach(b => b.classList.remove("active"));
+				btn.classList.add("active");
+				const tab = btn.dataset.tab;
+				document.getElementById("tab-behavior").classList.toggle("d-none", tab !== "behavior");
+				document.getElementById("tab-personas").classList.toggle("d-none", tab !== "personas");
+				saveBtn.classList.toggle("d-none", tab !== "behavior");
+				if (tab === "personas" && !window.__personasLoaded) {
+					loadAllPersonas();
+				}
+			});
+		});
+
+		// ---------------- TAB 1: BOT BEHAVIOR CONFIG ----------------
 		function applyConfig(cfg) {
 			document.getElementById("processNotificationMode").value = cfg.process_notification_mode || "message";
 			document.getElementById("aiReactionEnabled").checked = Boolean(cfg.ai_reaction_enabled);
@@ -358,8 +752,456 @@
 				showToast("Save failed: " + err.message, true);
 			} finally {
 				saveBtn.disabled = false;
-				saveBtn.textContent = "Save Configuration";
+				saveBtn.textContent = "Save Bot Config";
 			}
+		});
+
+		// ---------------- TAB 2: PERSONAS & PLAYGROUND STUDIO ----------------
+		let currentAgent = "main";
+		let personasCache = {};
+		let presetsCache = {};
+		let metadataCache = {};
+		let sandboxHistory = [];
+		let assistHistory = [];
+
+		function renderAgentDots() {
+			["main", "reply", "research", "code"].forEach(ag => {
+				const dot = document.getElementById("dot-" + ag);
+				const item = personasCache[ag];
+				if (dot) {
+					const isActive = Boolean(item && item.enabled && (item.persona || item.roleplay || item.instruction));
+					dot.classList.toggle("on", isActive);
+				}
+			});
+		}
+
+		function populateEditor(agentKey) {
+			currentAgent = agentKey;
+			document.querySelectorAll(".agent-pill").forEach(p => {
+				p.classList.toggle("active", p.dataset.agent === agentKey);
+			});
+			document.getElementById("sandboxAgentLabel").textContent = agentKey;
+
+			const p = personasCache[agentKey] || { enabled: false, persona: "", roleplay: "", instruction: "" };
+			const meta = metadataCache[agentKey] || {};
+			document.getElementById("activeAgentDesc").textContent = meta.summary || "";
+			document.getElementById("activeAgentUpdated").textContent = p.updated_at
+				? `Last updated: ${p.updated_at} by ${p.updated_by || "system"}`
+				: "Belum ada custom persona (menggunakan default sistem)";
+
+			document.getElementById("personaEnabled").checked = Boolean(p.enabled);
+			document.getElementById("personaField").value = p.persona || "";
+			document.getElementById("roleplayField").value = p.roleplay || "";
+			document.getElementById("instructionField").value = p.instruction || "";
+
+			const presetSelect = document.getElementById("presetSelect");
+			presetSelect.innerHTML = "";
+			const presets = presetsCache[agentKey] || {};
+			const keys = Object.keys(presets);
+			if (keys.length === 0) {
+				const opt = document.createElement("option");
+				opt.value = "";
+				opt.textContent = "-- Tidak ada preset --";
+				presetSelect.appendChild(opt);
+			} else {
+				const placeholder = document.createElement("option");
+				placeholder.value = "";
+				placeholder.textContent = `-- Pilih Preset Template (${agentKey}) --`;
+				presetSelect.appendChild(placeholder);
+				keys.forEach(k => {
+					const opt = document.createElement("option");
+					opt.value = k;
+					opt.textContent = `${presets[k].label || k}`;
+					presetSelect.appendChild(opt);
+				});
+			}
+
+			// Adjust transfer target default so it differs from currentAgent
+			const transferSel = document.getElementById("transferTargetSelect");
+			if (transferSel.value === agentKey) {
+				const alt = ["main", "reply", "research", "code"].find(a => a !== agentKey);
+				if (alt) transferSel.value = alt;
+			}
+		}
+
+		async function loadAllPersonas() {
+			try {
+				const res = await fetch(`${endpoint}/personas`);
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Gagal memuat personas");
+				const data = payload.data || {};
+				(data.agents || []).forEach(a => { personasCache[a.agent_type] = a; });
+				presetsCache = data.presets || {};
+				metadataCache = data.metadata || {};
+				window.__personasLoaded = true;
+				renderAgentDots();
+				populateEditor(currentAgent);
+			} catch (err) {
+				showToast("Gagal load personas: " + err.message, true);
+			}
+		}
+
+		document.querySelectorAll(".agent-pill").forEach(pill => {
+			pill.addEventListener("click", () => {
+				sandboxHistory = [];
+				document.getElementById("sandboxMessages").innerHTML =
+					`<div class="pg-msg assistant">Berpindah ke <strong>${pill.dataset.agent}</strong>. Ketik pesan uji coba di bawah untuk menguji draft persona agent ini.</div>`;
+				populateEditor(pill.dataset.agent);
+			});
+		});
+
+		document.querySelectorAll(".pg-side-toggle button").forEach(btn => {
+			btn.addEventListener("click", () => {
+				document.querySelectorAll(".pg-side-toggle button").forEach(b => b.classList.remove("active"));
+				btn.classList.add("active");
+				const view = btn.dataset.sideview;
+				document.getElementById("sideViewEditor").classList.toggle("d-none", view !== "editor");
+				const assistEl = document.getElementById("sideViewAssist");
+				assistEl.classList.toggle("d-none", view !== "assist");
+				assistEl.classList.toggle("d-flex", view === "assist");
+			});
+		});
+
+		function getDraftSkill() {
+			return {
+				enabled: document.getElementById("personaEnabled").checked,
+				persona: document.getElementById("personaField").value.trim(),
+				roleplay: document.getElementById("roleplayField").value.trim(),
+				instruction: document.getElementById("instructionField").value.trim(),
+			};
+		}
+
+		async function saveCurrentPersona(overrideDraft = null) {
+			const draft = overrideDraft || getDraftSkill();
+			const btn = document.getElementById("savePersonaBtn");
+			btn.disabled = true;
+			btn.textContent = "Saving...";
+			try {
+				const res = await fetch(`${endpoint}/personas/${encodeURIComponent(currentAgent)}`, {
+					method: "PUT",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ ...draft, updated_by: "dashboard" }),
+				});
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Gagal simpan persona");
+				const saved = (payload.data && payload.data.persona) || draft;
+				personasCache[currentAgent] = saved;
+				renderAgentDots();
+				populateEditor(currentAgent);
+				showToast(`Persona '${currentAgent}' berhasil disimpan & langsung aktif!`);
+			} catch (err) {
+				showToast("Gagal simpan persona: " + err.message, true);
+			} finally {
+				btn.disabled = false;
+				btn.textContent = "Save Persona Live";
+			}
+		}
+
+		document.getElementById("savePersonaBtn").addEventListener("click", () => saveCurrentPersona());
+
+		document.getElementById("resetPersonaBtn").addEventListener("click", async () => {
+			if (!confirm(`Reset persona '${currentAgent}' kembali ke default sistem?`)) return;
+			try {
+				const res = await fetch(`${endpoint}/personas/${encodeURIComponent(currentAgent)}`, { method: "DELETE" });
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Gagal reset persona");
+				personasCache[currentAgent] = (payload.data && payload.data.persona) || { agent_type: currentAgent, enabled: false, persona: "", roleplay: "", instruction: "" };
+				renderAgentDots();
+				populateEditor(currentAgent);
+				showToast(`Persona '${currentAgent}' direset ke default.`);
+			} catch (err) {
+				showToast("Reset gagal: " + err.message, true);
+			}
+		});
+
+		document.getElementById("applyPresetBtn").addEventListener("click", async () => {
+			const presetKey = document.getElementById("presetSelect").value;
+			if (!presetKey) {
+				showToast("Pilih preset template terlebih dahulu.", true);
+				return;
+			}
+			try {
+				const res = await fetch(`${endpoint}/personas/${encodeURIComponent(currentAgent)}/apply-preset`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ preset_key: presetKey, updated_by: "dashboard" }),
+				});
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Gagal menerapkan preset");
+				personasCache[currentAgent] = payload.data.persona;
+				renderAgentDots();
+				populateEditor(currentAgent);
+				showToast(`Preset '${presetKey}' diterapkan ke ${currentAgent}!`);
+			} catch (err) {
+				showToast("Preset gagal: " + err.message, true);
+			}
+		});
+
+		document.getElementById("exportSkillBtn").addEventListener("click", () => {
+			const draft = getDraftSkill();
+			const skillObj = {
+				version: 1,
+				agent_type: currentAgent,
+				enabled: draft.enabled,
+				persona: draft.persona,
+				roleplay: draft.roleplay,
+				value: draft.instruction,
+			};
+			const blob = new Blob([JSON.stringify(skillObj, null, 2)], { type: "application/json" });
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement("a");
+			a.href = url;
+			a.download = `agent-skill-${currentAgent}.json`;
+			a.click();
+			URL.revokeObjectURL(url);
+			showToast(`Exported agent-skill-${currentAgent}.json`);
+		});
+
+		const importFileInput = document.getElementById("importSkillFile");
+		document.getElementById("importSkillBtn").addEventListener("click", () => importFileInput.click());
+		importFileInput.addEventListener("change", async (e) => {
+			const file = e.target.files && e.target.files[0];
+			if (!file) return;
+			try {
+				const text = await file.text();
+				const parsed = JSON.parse(text);
+				const res = await fetch(`${endpoint}/persona-playground/import-json`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ agent_type: currentAgent, skill: parsed, updated_by: "dashboard" }),
+				});
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Skill JSON tidak valid");
+				personasCache[currentAgent] = payload.data.persona;
+				renderAgentDots();
+				populateEditor(currentAgent);
+				showToast(`Skill JSON berhasil diimport ke '${currentAgent}'!`);
+			} catch (err) {
+				showToast("Import gagal: " + err.message, true);
+			} finally {
+				importFileInput.value = "";
+			}
+		});
+
+		document.getElementById("transferPersonaBtn").addEventListener("click", async () => {
+			const target = document.getElementById("transferTargetSelect").value;
+			if (!target || target === currentAgent) {
+				showToast("Pilih agent tujuan yang berbeda.", true);
+				return;
+			}
+			try {
+				const res = await fetch(`${endpoint}/persona-playground/transfer`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ source_agent: currentAgent, target_agent: target, updated_by: "dashboard" }),
+				});
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Gagal transfer persona");
+				personasCache[target] = payload.data.persona;
+				renderAgentDots();
+				showToast(`Persona berhasil disalin dari '${currentAgent}' ke '${target}'!`);
+			} catch (err) {
+				showToast("Transfer gagal: " + err.message, true);
+			}
+		});
+
+		// ---------------- SKILL AI BUILDER ASSISTANT ----------------
+		function appendAssistBubble(role, text, extraData = null) {
+			const box = document.getElementById("assistMessages");
+			const wrap = document.createElement("div");
+			wrap.className = "pg-msg " + (role === "user" ? "user" : "assistant");
+			wrap.textContent = text;
+
+			if (extraData && Array.isArray(extraData.questions) && extraData.questions.length > 0) {
+				extraData.questions.forEach(q => {
+					const qCard = document.createElement("div");
+					qCard.className = "skill-question-card";
+					const qTitle = document.createElement("div");
+					qTitle.className = "fw-semibold small mb-1";
+					qTitle.textContent = q.text;
+					qCard.appendChild(qTitle);
+					(q.options || []).forEach(opt => {
+						const b = document.createElement("button");
+						b.type = "button";
+						b.className = "skill-option-btn";
+						b.textContent = opt;
+						b.addEventListener("click", () => sendAssistMessage(`${q.text} -> ${opt}`));
+						qCard.appendChild(b);
+					});
+					wrap.appendChild(qCard);
+				});
+			}
+
+			if (extraData && extraData.skill) {
+				const sk = extraData.skill;
+				const card = document.createElement("div");
+				card.className = "skill-proposal-card";
+				card.innerHTML = `
+					<h6>Draft Skill Rekomendasi (${currentAgent})</h6>
+					<div class="small text-secondary mb-1">Persona:</div>
+					<div class="skill-proposal-pre"></div>
+					<div class="small text-secondary mb-1">Peran &amp; Roleplay:</div>
+					<div class="skill-proposal-pre"></div>
+					<div class="small text-secondary mb-1">Instruksi:</div>
+					<div class="skill-proposal-pre"></div>
+					<div class="d-flex gap-2 mt-2">
+						<button type="button" class="btn btn-sm btn-cyan apply-editor-btn">Terapkan ke Editor</button>
+						<button type="button" class="btn btn-sm btn-accent apply-save-btn">Terapkan &amp; Simpan Live</button>
+					</div>
+				`;
+				const pres = card.querySelectorAll(".skill-proposal-pre");
+				pres[0].textContent = sk.persona || "(kosong)";
+				pres[1].textContent = sk.roleplay || "(kosong)";
+				pres[2].textContent = sk.instruction || "(kosong)";
+
+				card.querySelector(".apply-editor-btn").addEventListener("click", () => {
+					document.getElementById("personaEnabled").checked = true;
+					document.getElementById("personaField").value = sk.persona || "";
+					document.getElementById("roleplayField").value = sk.roleplay || "";
+					document.getElementById("instructionField").value = sk.instruction || "";
+					document.querySelector('.pg-side-toggle button[data-sideview="editor"]').click();
+					showToast("Draft diterapkan ke editor! Kamu bisa uji dulu di Sandbox atau klik Save Persona Live.");
+				});
+				card.querySelector(".apply-save-btn").addEventListener("click", async () => {
+					document.getElementById("personaEnabled").checked = true;
+					document.getElementById("personaField").value = sk.persona || "";
+					document.getElementById("roleplayField").value = sk.roleplay || "";
+					document.getElementById("instructionField").value = sk.instruction || "";
+					await saveCurrentPersona({
+						enabled: true,
+						persona: sk.persona || "",
+						roleplay: sk.roleplay || "",
+						instruction: sk.instruction || "",
+					});
+				});
+				wrap.appendChild(card);
+			}
+
+			box.appendChild(wrap);
+			box.scrollTop = box.scrollHeight;
+		}
+
+		async function sendAssistMessage(overrideText = null) {
+			const input = document.getElementById("assistInput");
+			const text = (overrideText !== null ? overrideText : input.value).trim();
+			if (!text) return;
+			if (overrideText === null) input.value = "";
+
+			assistHistory.push({ role: "user", content: text });
+			appendAssistBubble("user", text);
+
+			const btn = document.getElementById("assistSendBtn");
+			btn.disabled = true;
+			btn.textContent = "Menyusun...";
+			try {
+				const res = await fetch(`${endpoint}/persona-playground/assist`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						agent_type: currentAgent,
+						messages: assistHistory,
+						current_skill: getDraftSkill(),
+						chat_transcript: sandboxHistory.slice(-10),
+					}),
+				});
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Gagal memanggil Skill AI");
+				const data = payload.data || {};
+				const reply = data.reply || "Rekomendasi persona siap!";
+				assistHistory.push({ role: "assistant", content: reply });
+				appendAssistBubble("assistant", reply, data);
+			} catch (err) {
+				appendAssistBubble("assistant", "Error: " + err.message);
+			} finally {
+				btn.disabled = false;
+				btn.textContent = "Susun";
+			}
+		}
+
+		document.getElementById("assistSendBtn").addEventListener("click", () => sendAssistMessage());
+		document.getElementById("assistInput").addEventListener("keydown", e => {
+			if (e.key === "Enter") { e.preventDefault(); sendAssistMessage(); }
+		});
+		document.querySelectorAll(".starter-chip").forEach(ch => {
+			ch.addEventListener("click", () => sendAssistMessage(ch.dataset.assistPrompt));
+		});
+		document.getElementById("assistClearBtn").addEventListener("click", () => {
+			assistHistory = [];
+			document.getElementById("assistMessages").innerHTML =
+				`<div class="pg-msg assistant">Obrolan builder direset. Ceritakan kebutuhan persona untuk <strong>${currentAgent}</strong>!</div>`;
+		});
+
+		// ---------------- SANDBOX TEST CHAT ----------------
+		function appendSandboxBubble(role, text, ragSources = []) {
+			const box = document.getElementById("sandboxMessages");
+			const div = document.createElement("div");
+			div.className = "pg-msg " + (role === "user" ? "user" : "assistant");
+			div.textContent = text;
+			if (ragSources && ragSources.length > 0) {
+				const meta = document.createElement("div");
+				meta.className = "pg-msg-meta";
+				meta.textContent = "RAG Sources: " + ragSources.join(", ");
+				div.appendChild(meta);
+			}
+			box.appendChild(div);
+			box.scrollTop = box.scrollHeight;
+		}
+
+		async function sendSandboxMessage() {
+			const input = document.getElementById("sandboxInput");
+			const text = input.value.trim();
+			if (!text) return;
+			input.value = "";
+
+			appendSandboxBubble("user", text);
+			const btn = document.getElementById("sandboxSendBtn");
+			btn.disabled = true;
+			btn.textContent = "Thinking...";
+
+			const draft = getDraftSkill();
+			// In sandbox, always treat typed draft as enabled so user can test before toggling Live!
+			const sandboxDraft = {
+				enabled: Boolean(draft.persona || draft.roleplay || draft.instruction),
+				persona: draft.persona,
+				roleplay: draft.roleplay,
+				instruction: draft.instruction,
+			};
+
+			try {
+				const res = await fetch(`${endpoint}/persona-playground/sandbox-chat`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						agent_type: currentAgent,
+						message: text,
+						history: sandboxHistory,
+						draft_persona: sandboxDraft,
+						use_rag: document.getElementById("sandboxUseRag").checked,
+					}),
+				});
+				const payload = await res.json();
+				if (!res.ok || !payload.success) throw new Error(payload.message || "Sandbox chat error");
+				const data = payload.data || {};
+				const reply = data.reply || "(kosong)";
+				sandboxHistory.push({ role: "user", content: text });
+				sandboxHistory.push({ role: "assistant", content: reply });
+				appendSandboxBubble("assistant", reply, data.rag_sources || []);
+			} catch (err) {
+				appendSandboxBubble("assistant", "Error: " + err.message);
+			} finally {
+				btn.disabled = false;
+				btn.textContent = "Send Test";
+			}
+		}
+
+		document.getElementById("sandboxSendBtn").addEventListener("click", sendSandboxMessage);
+		document.getElementById("sandboxInput").addEventListener("keydown", e => {
+			if (e.key === "Enter") { e.preventDefault(); sendSandboxMessage(); }
+		});
+		document.getElementById("sandboxClearBtn").addEventListener("click", () => {
+			sandboxHistory = [];
+			document.getElementById("sandboxMessages").innerHTML =
+				`<div class="pg-msg assistant">Riwayat sandbox dibersihkan. Silakan kirim pesan uji coba baru untuk <strong>${currentAgent}</strong>.</div>`;
 		});
 
 		loadConfig();

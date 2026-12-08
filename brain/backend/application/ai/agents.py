@@ -51,6 +51,8 @@ from backend.application.ai.tools.poll import PollTools
 from backend.application.ai.tools.utilities import UtilityTools
 from backend.application.ai.tools.games import GroupGamesEngine
 from backend.application.ai.tools.peer_relay import PeerRelayService
+from backend.application.ai.persona import AgentPersonaStore
+from backend.application.ai.tools.admin_harness import AdminHarnessTools
 from config.config import Config, BASE_DIR
 
 from langgraph.graph import StateGraph, START, END # pyright: ignore[reportMissingTypeStubs]
@@ -205,6 +207,11 @@ class ChatAgentUseCase:
         self.reaction_subprocess = ReactionSubprocess(wa_integration=self.wa_integration_tool)
         self.bg_manager = BackgroundTaskManager(wa_integration_tool=self.wa_integration_tool)
         self.db_access_tool = DBAcess()
+        self.persona_store = AgentPersonaStore()
+        self.admin_harness = AdminHarnessTools(
+            db_access=self.db_access_tool,
+            persona_store=self.persona_store,
+        )
         self.scheduler_tools = SchedulerTools()
         self.terminalx_tool = TerminalX()
         self.filex_tool = FileX()
@@ -1417,6 +1424,7 @@ class ChatAgentUseCase:
             self.games_engine.make_gacha_card_tool(),
             self.games_engine.make_minesweeper_tool(),
             self.peer_relay.make_manage_peer_relay_tool(requester_chat_jid=sender, requester_sender_jid=actor),
+            *self.admin_harness.make_all_tools(actor=actor),
             self.terminalx_tool.simple_exec(sender=sender),
             self.filex_tool.generate_images(sender=sender),
             # scheduled AI task tools (admin-only, bound to human actor identity;
@@ -1628,6 +1636,7 @@ class ChatAgentUseCase:
                 build_msg += "\n\nCAPABILITY REFERENCE:\n" + capability_description
             build_msg += "\n\nCOMMANDS: Use /help for command list."
 
+        build_msg = self.persona_store.compose_for_agent("main", build_msg)
         sys_msg = SystemMessage(content=build_msg)
         return sys_msg
     

@@ -27,6 +27,7 @@ from backend.application.ai.tools.tools_builder import ToolsBuilder
 from backend.application.ai.tools.websearch import WebSearchTool
 from backend.application.ingestion.loader import DocumentLoader
 from backend.application.ai.models import REASEARCH_AGENT
+from backend.application.ai.persona import AgentPersonaStore
 from backend.application.ai.helper import minimax_helper
 from config.config import Config
 from typing import Annotated
@@ -136,6 +137,7 @@ class ResearchAgentUsecase:
         self.config = Config()
         self.web_search_tool = WebSearchTool()
         self.tools_builder = ToolsBuilder()
+        self.persona_store = AgentPersonaStore()
         self.doc_loader = DocumentLoader(collection_name=REASEARCH_AGENT)
         self.react_graph = self.__agent_logic()
         self.access_knowledge = [
@@ -519,8 +521,12 @@ class ResearchAgentUsecase:
             return "collect_search_results"
         return sends
 
+    def _active_sys_msg(self) -> str:
+        """Compose base Research Agent prompt with live MongoDB persona (no restart needed)."""
+        return self.persona_store.compose_for_agent("research", self.sys_msg)
+
     def __conversation(self, state: State):
-        return {"messages": [self.__llm().invoke([self.sys_msg] + state["messages"])]}
+        return {"messages": [self.__llm().invoke([SystemMessage(content=self._active_sys_msg())] + state["messages"])]}
     
     def should_continue(self, state: State, max_chat_to_summarize: int = 10) -> Literal["summarize_conversation", "__end__"]:
         
@@ -719,9 +725,12 @@ class ResearchAgentUsecase:
             custom_tool_context=custom_tool_context or "No custom tool output available."
         )
 
-        system_content = (
-            "You are MR.Senku, a helpful research assistant. "
-            "Use current-turn source context before conversation history."
+        system_content = self.persona_store.compose_for_agent(
+            "research",
+            (
+                "You are MR.Senku, a helpful research assistant. "
+                "Use current-turn source context before conversation history."
+            ),
         )
         custom_tools_catalog = self.tools_builder.custom_tools_catalog(agent_type=REASEARCH_AGENT)
         if custom_tools_catalog and not executed_custom_tool_context:

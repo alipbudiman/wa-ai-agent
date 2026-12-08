@@ -1379,6 +1379,31 @@ func enableAIReplyHandler() gin.HandlerFunc {
 	}
 }
 
+func proxyBrainPersonaJSON(method string, pathBuilder func(c *gin.Context) (string, error), withBody bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		apiPath, err := pathBuilder(c)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		var reqBody any
+		if withBody {
+			var parsed map[string]any
+			if err := c.ShouldBindJSON(&parsed); err != nil {
+				ErrorHTTPResp(c, http.StatusBadRequest, "invalid request body")
+				return
+			}
+			reqBody = parsed
+		}
+		payload, err := requestBrainJSON(c.Request.Context(), method, apiPath, c.Request.URL.Query(), reqBody)
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusBadGateway, "persona service error: "+err.Error())
+			return
+		}
+		SuccessHTTPResp(c, http.StatusOK, "ok", payload)
+	}
+}
+
 /*
 ManagerRouter sets up the routes for manager-related operations under the /api path.
 */
@@ -1470,6 +1495,36 @@ func ManagerRouter(manager ports.Manager, chatCompleter ports.ChatCompleter, waC
 		{
 			botConfig.GET("", getBotBehaviorConfigV1Handler())
 			botConfig.PUT("", updateBotBehaviorConfigV1Handler())
+			botConfig.GET("/personas", proxyBrainPersonaJSON(http.MethodGet, func(_ *gin.Context) (string, error) {
+				return "/personas", nil
+			}, false))
+			botConfig.GET("/personas/:agent", proxyBrainPersonaJSON(http.MethodGet, func(c *gin.Context) (string, error) {
+				return "/personas/" + url.PathEscape(strings.TrimSpace(c.Param("agent"))), nil
+			}, false))
+			botConfig.PUT("/personas/:agent", proxyBrainPersonaJSON(http.MethodPut, func(c *gin.Context) (string, error) {
+				return "/personas/" + url.PathEscape(strings.TrimSpace(c.Param("agent"))), nil
+			}, true))
+			botConfig.DELETE("/personas/:agent", proxyBrainPersonaJSON(http.MethodDelete, func(c *gin.Context) (string, error) {
+				return "/personas/" + url.PathEscape(strings.TrimSpace(c.Param("agent"))), nil
+			}, false))
+			botConfig.POST("/personas/:agent/apply-preset", proxyBrainPersonaJSON(http.MethodPost, func(c *gin.Context) (string, error) {
+				return "/personas/" + url.PathEscape(strings.TrimSpace(c.Param("agent"))) + "/apply-preset", nil
+			}, true))
+			botConfig.GET("/personas/:agent/export-json", proxyBrainPersonaJSON(http.MethodGet, func(c *gin.Context) (string, error) {
+				return "/personas/" + url.PathEscape(strings.TrimSpace(c.Param("agent"))) + "/export-json", nil
+			}, false))
+			botConfig.POST("/persona-playground/transfer", proxyBrainPersonaJSON(http.MethodPost, func(_ *gin.Context) (string, error) {
+				return "/personas/transfer", nil
+			}, true))
+			botConfig.POST("/persona-playground/import-json", proxyBrainPersonaJSON(http.MethodPost, func(_ *gin.Context) (string, error) {
+				return "/personas/import-json", nil
+			}, true))
+			botConfig.POST("/persona-playground/assist", proxyBrainPersonaJSON(http.MethodPost, func(_ *gin.Context) (string, error) {
+				return "/personas/assist", nil
+			}, true))
+			botConfig.POST("/persona-playground/sandbox-chat", proxyBrainPersonaJSON(http.MethodPost, func(_ *gin.Context) (string, error) {
+				return "/personas/sandbox-chat", nil
+			}, true))
 		}
 
 		management := r.Group(MANAGEMENT_PATH)

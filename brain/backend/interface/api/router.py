@@ -986,3 +986,167 @@ def create_peer_relay_router(chat_agent: ChatAgentUseCase, reply_agent: ReplyAge
         )
 
     return router
+
+
+class PersonaUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    persona: str | None = None
+    roleplay: str | None = None
+    instruction: str | None = None
+    value: str | None = None
+    preset_name: str | None = None
+    updated_by: str = "dashboard"
+
+
+class PersonaPresetRequest(BaseModel):
+    preset_key: str
+    updated_by: str = "dashboard"
+
+
+class PersonaTransferRequest(BaseModel):
+    source_agent: str
+    target_agent: str
+    updated_by: str = "dashboard"
+
+
+class PersonaImportRequest(BaseModel):
+    agent_type: str
+    skill: dict
+    updated_by: str = "dashboard"
+
+
+class PersonaAssistRequest(BaseModel):
+    agent_type: str = "main"
+    messages: list[dict] = Field(default_factory=list)
+    current_skill: dict | None = None
+    chat_transcript: list[dict] = Field(default_factory=list)
+
+
+class PersonaSandboxChatRequest(BaseModel):
+    agent_type: str = "main"
+    message: str
+    history: list[dict] = Field(default_factory=list)
+    draft_persona: dict | None = None
+    use_rag: bool = True
+
+
+def create_persona_playground_router() -> APIRouter:
+    from backend.application.ai.persona import (
+        AGENT_METADATA,
+        PERSONA_PRESETS,
+        AgentPersonaStore,
+        PersonaSkillEngine,
+    )
+
+    router = APIRouter(prefix="/personas", tags=["personas"])
+    store = AgentPersonaStore()
+    engine = PersonaSkillEngine(store=store)
+
+    @router.get("")
+    def list_personas():
+        return {
+            "agents": store.list_personas(),
+            "metadata": AGENT_METADATA,
+            "presets": PERSONA_PRESETS,
+        }
+
+    @router.get("/{agent_type}")
+    def get_persona(agent_type: str):
+        try:
+            p = store.get_persona(agent_type)
+            return {
+                "persona": p.model_dump(),
+                "meta": AGENT_METADATA[p.agent_type],
+                "presets": PERSONA_PRESETS.get(p.agent_type, {}),
+            }
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.put("/{agent_type}")
+    def update_persona(agent_type: str, req: PersonaUpdateRequest):
+        try:
+            eff_instruction = req.instruction if req.instruction is not None else req.value
+            updated = store.upsert_persona(
+                agent_type,
+                enabled=req.enabled,
+                persona=req.persona,
+                roleplay=req.roleplay,
+                instruction=eff_instruction,
+                preset_name=req.preset_name,
+                updated_by=req.updated_by,
+            )
+            return {"persona": updated.model_dump()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.delete("/{agent_type}")
+    def reset_persona(agent_type: str):
+        try:
+            updated = store.reset_persona(agent_type, updated_by="dashboard")
+            return {"persona": updated.model_dump()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.post("/{agent_type}/apply-preset")
+    def apply_preset(agent_type: str, req: PersonaPresetRequest):
+        try:
+            updated = store.apply_preset(agent_type, req.preset_key, updated_by=req.updated_by)
+            return {"persona": updated.model_dump()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.post("/transfer")
+    def transfer_persona(req: PersonaTransferRequest):
+        try:
+            updated = store.transfer_persona(req.source_agent, req.target_agent, updated_by=req.updated_by)
+            return {"persona": updated.model_dump()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.get("/{agent_type}/export-json")
+    def export_skill_json(agent_type: str):
+        try:
+            return store.export_skill_json(agent_type)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.post("/import-json")
+    def import_skill_json(req: PersonaImportRequest):
+        try:
+            updated = store.import_skill_json(req.agent_type, req.skill, updated_by=req.updated_by)
+            return {"persona": updated.model_dump()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.post("/assist")
+    def assist_persona(req: PersonaAssistRequest):
+        try:
+            return engine.assist_persona(
+                agent_type=req.agent_type,
+                messages=req.messages,
+                current_skill=req.current_skill,
+                chat_transcript=req.chat_transcript,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            logger.exception("Persona assist failed: %s", exc)
+            raise HTTPException(status_code=500, detail=f"Persona assist gagal: {exc}")
+
+    @router.post("/sandbox-chat")
+    def sandbox_chat(req: PersonaSandboxChatRequest):
+        try:
+            return engine.sandbox_chat(
+                agent_type=req.agent_type,
+                message=req.message,
+                history=req.history,
+                draft_persona=req.draft_persona,
+                use_rag=req.use_rag,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            logger.exception("Persona sandbox chat failed: %s", exc)
+            raise HTTPException(status_code=500, detail=f"Sandbox chat gagal: {exc}")
+
+    return router

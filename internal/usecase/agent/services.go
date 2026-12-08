@@ -231,7 +231,7 @@ func (h *Agents) wrapNoAccessHandler(v *events.Message, content InboxContent) bo
 		storeDone <- Result{Value: "message stored to inbox successfully"}
 	}()
 
-	if h.config.App.AIReply.Enable() {
+	if h.config.App.AIReply.Enable != nil && h.config.App.AIReply.Enable() {
 		// In a group the bot only auto-replies when addressed (@mention or a
 		// reply quoting the bot); DMs always proceed. See groupMessageAddressesBot.
 		continueAutoReply := h.groupMessageAddressesBot(v)
@@ -313,36 +313,79 @@ func (h *Agents) autoReplyAIHandler(v *events.Message, resolvedSender types.JID,
 }
 
 func (h *Agents) storeMessageToInbox(v *events.Message, content InboxContent, resolvedSender types.JID, senderNumber string) error {
-	if v.Info.Chat.Server == types.GroupServer {
+	if v == nil || v.Info.Chat.Server == types.GroupServer {
 		return nil
 	}
 
-	contact_info, err := h.waclient.GetContact(context.Background(), resolvedSender.String())
-	if err != nil {
-		log.Printf("error getting contact info for sender %s: %v", resolvedSender.String(), err)
-		return err
+	var contactFullName, contactPushName string
+	if h.waclient != nil {
+		contactInfo, err := h.waclient.GetContact(context.Background(), resolvedSender.String())
+		if err != nil {
+			log.Printf("warning getting contact info for sender %s (continuing inbox store): %v", resolvedSender.String(), err)
+		} else if contactInfo.Found {
+			contactFullName = strings.TrimSpace(contactInfo.FullName)
+			contactPushName = strings.TrimSpace(contactInfo.PushName)
+		}
+	}
+	if contactPushName == "" {
+		contactPushName = strings.TrimSpace(v.Info.PushName)
+	}
+	if contactFullName == "" {
+		if contactPushName != "" {
+			contactFullName = contactPushName
+		} else {
+			contactFullName = senderNumber
+		}
 	}
 
-	if !contact_info.Found {
-		return fmt.Errorf("contact info not found for sender %s", resolvedSender.String())
+	canonicalJID := resolvedSender.ToNonAD()
+	if canonicalJID.User == "" {
+		canonicalJID = v.Info.Chat.ToNonAD()
 	}
 
-	address, err := h.manager.GetInboxAddress()
-	if err != nil {
-		log.Printf("error getting inbox address: %v", err)
-		return err
+	// Always persist incoming message to // INBOX CONTROL first, regardless of
+	// auto-reply-config state, contact book presence, or inbox forwarding address.
+	genMsgID := pkg.GenerateUID()
+	storeErr := h.manager.StoreInboxMessage(ports.InboxMessage{
+		JID:        canonicalJID,
+		MsgID:      genMsgID,
+		FullName:   contactFullName,
+		PushName:   contactPushName,
+		Number:     senderNumber,
+		Message:    content.String(),
+		FromMe:     v.Info.IsFromMe,
+		ReceivedAt: time.Now().Unix(),
+		Read:       false,
+	})
+
+	address, addrErr := h.manager.GetInboxAddress()
+	if addrErr != nil {
+		log.Printf("warning getting inbox address (message already persisted): %v", addrErr)
+		address = EmptyJID
 	}
 
-	if address != EmptyJID {
+	if storeErr != nil {
+		if address != EmptyJID && h.waclient != nil {
+			time.Sleep(2 * time.Second)
+			if err := h.waclient.SendText(context.Background(), address.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("🤖_Sorry, I encountered an error while storing your message to inbox._\nError Details: %s", storeErr.Error())),
+			}); err != nil {
+				log.Printf("error sending inbox store error notification: %v", err)
+			}
+		}
+		return storeErr
+	}
+
+	if address != EmptyJID && h.waclient != nil {
 		contentMsg := "*Message Received Notification*"
-		name := contact_info.PushName
+		name := contactPushName
 		if name == "" {
-			name = contact_info.FullName
+			name = contactFullName
 		}
 		if name != "" {
 			contentMsg += fmt.Sprintf("\nFrom: %s", name)
 		}
-		contentMsg += fmt.Sprintf("\nNumber: %s (%s)", senderNumber, contact_info.FullName)
+		contentMsg += fmt.Sprintf("\nNumber: %s (%s)", senderNumber, contactFullName)
 		contentMsg += fmt.Sprintf("\nMessage:\n%s", content.String())
 
 		if err := h.waclient.SendText(context.Background(), address.String(), &waE2E.Message{
@@ -371,27 +414,7 @@ func (h *Agents) storeMessageToInbox(v *events.Message, content InboxContent, re
 		}
 	}
 
-	gen_msg_id := pkg.GenerateUID()
-	err = h.manager.StoreInboxMessage(ports.InboxMessage{
-		JID:        resolvedSender,
-		MsgID:      gen_msg_id,
-		FullName:   contact_info.FullName,
-		PushName:   contact_info.PushName,
-		Number:     senderNumber,
-		Message:    content.String(),
-		FromMe:     v.Info.IsFromMe,
-		ReceivedAt: time.Now().Unix(),
-		Read:       false,
-	})
-	if err != nil {
-		time.Sleep(2 * time.Second)
-		if err := h.waclient.SendText(context.Background(), address.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("🤖_Sorry, I encountered an error while storing your message to inbox._\nError Details: %s", err.Error())),
-		}); err != nil {
-			log.Printf("error sending text message to user: %v", err)
-		}
-	}
-	return err
+	return nil
 }
 
 func (h *Agents) HandleMessageEvent(v *events.Message) {

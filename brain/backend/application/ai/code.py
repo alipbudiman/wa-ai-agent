@@ -45,6 +45,7 @@ from backend.infrastructure.database.database import MongoDB
 from backend.application.ai.tools.terimnalx import TerminalX
 from backend.application.ingestion.loader import DocumentLoader
 from backend.application.ai.models import CODE_AGENT
+from backend.application.ai.persona import AgentPersonaStore
 from config.config import Config, BASE_DIR
 from typing import TypedDict
 
@@ -145,6 +146,7 @@ class AgentCodeUsecase:
         self.db_access = DBAcess()
         self.tools_builder = ToolsBuilder()
         self.time_tool = TimeTool()
+        self.persona_store = AgentPersonaStore()
         self.checkpointer = MongoDB.get_checkpointer()
         self.doc_loader = DocumentLoader(collection_name=CODE_AGENT)
 
@@ -575,7 +577,7 @@ class AgentCodeUsecase:
                 f"{clean_rag_context}\n\n"
             )
 
-        return (
+        base_worker_prompt = (
             "WORKSPACE EXECUTION RULES:\n"
             f"- Active workspace: {work_dir}\n"
             f"- Shared playground root: {self._playground_root}\n"
@@ -591,6 +593,7 @@ class AgentCodeUsecase:
             "USER TASK:\n"
             f"{clean_task}"
         )
+        return self.persona_store.compose_for_agent("code", base_worker_prompt)
 
     def _build_worker_skill_context(self) -> tuple[str, list[str | Path]]:
         """Build robust skill references for worker system prompt and filesystem scope."""
