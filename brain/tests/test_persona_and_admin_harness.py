@@ -281,18 +281,40 @@ def test_admin_harness_fail_closed_and_crud():
         assert ok_cfg["changes"]["process_notification_mode"]["after"] == "reaction"
         assert ok_cfg["changes"]["sticker_feature_enabled"]["after"] is True
 
-        # 4. Authorized actor: Vector DB CRUD + path traversal rejection
+        # 4. Authorized actor: Vector DB CRUD (with real Pydantic return models) + path traversal rejection
+        from backend.application.ingestion.loader import DocumentDeleteResult, DocumentInfo, DocumentListResponse
+
         saved_sources: dict[str, int] = {}
 
         class _FakeLoader:
+            def get_embed_readiness(self, *, force: bool = True):
+                return {"ready": True, "active_provider": "ollama"}
+
             def get_list_saved_docs(self):
-                return [{"source": s, "chunks": c} for s, c in saved_sources.items()]
+                items = [
+                    DocumentInfo(
+                        source=s,
+                        display_name=Path(s).name,
+                        file_type="md",
+                        category="pricing",
+                        total_chunks=c,
+                        total_chars=120,
+                    )
+                    for s, c in saved_sources.items()
+                ]
+                return DocumentListResponse(total_documents=len(items), documents=items)
 
             def count_document_by_source(self, source: str):
                 return saved_sources.get(source, 0)
 
             def delete_document_by_source(self, source: str):
-                return saved_sources.pop(source, 0)
+                removed = saved_sources.pop(source, 0)
+                return DocumentDeleteResult(
+                    source=source,
+                    deleted=removed > 0,
+                    deleted_vectors=removed,
+                    deleted_hard_document=removed > 0,
+                )
 
             def ingest_to_mongodb(self, file_paths=None, urls=None, category="general"):
                 for fp in (file_paths or []):
@@ -301,6 +323,12 @@ def test_admin_harness_fail_closed_and_crud():
                     saved_sources[u] = 2
 
         harness._loader_factory = lambda _col: _FakeLoader()
+
+        agents_res = json.loads(auth_tools["manage_vector_database"].invoke({"action": "list_agents"}))
+        assert agents_res["ok"] is True and isinstance(agents_res["supported_document_types"], dict)
+
+        emb_res = json.loads(auth_tools["manage_vector_database"].invoke({"action": "embed_status"}))
+        assert emb_res["ok"] is True and emb_res["embed_readiness"]["ready"] is True
 
         trav = json.loads(auth_tools["manage_vector_database"].invoke({"action": "ingest_files", "agent": "reply", "file_paths": ["../../etc/passwd"]}))
         assert trav["ok"] is False and "ditolak" in trav["error"].lower()

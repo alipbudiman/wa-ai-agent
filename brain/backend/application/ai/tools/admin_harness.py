@@ -69,6 +69,16 @@ BOT_BEHAVIOR_ALLOWED_FIELDS = {
 }
 
 
+def _to_jsonable(value: Any) -> Any:
+    if hasattr(value, "model_dump"):
+        return value.model_dump()
+    if isinstance(value, list):
+        return [_to_jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _to_jsonable(v) for k, v in value.items()}
+    return value
+
+
 def _slugify(text: str, fallback: str = "note") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(text or "").strip().lower()).strip("_")
     return cleaned[:64] or fallback
@@ -235,12 +245,27 @@ class AdminHarnessTools:
         self.persona_engine = persona_engine or PersonaSkillEngine(store=self.persona_store)
         self._repo_root = (repo_root or Path(BASE_DIR)).resolve()
         self._loader_factory = loader_factory or (lambda collection_name: DocumentLoader(collection_name=collection_name))
-        self._wa_api_base_url = (
-            wa_api_base_url
-            or os.getenv("WA_API_BASE_URL")
-            or os.getenv("WA_BOT_API_URL")
-            or "http://127.0.0.1:8080"
-        ).rstrip("/")
+        self._explicit_wa_api_base_url = (wa_api_base_url or "").strip().rstrip("/")
+
+    def _resolve_wa_api_base_url(self) -> str:
+        if self._explicit_wa_api_base_url:
+            return self._explicit_wa_api_base_url
+        env_url = (os.getenv("WA_API_BASE_URL") or os.getenv("WA_BOT_API_URL") or "").strip().rstrip("/")
+        if env_url:
+            return env_url
+        host = (os.getenv("GIN_SERVER_HOST") or "").strip()
+        port = (os.getenv("GIN_SERVER_PORT") or "").strip()
+        if host and port:
+            return f"http://{host}:{port}"
+        try:
+            from config.config import Config
+
+            gin_cfg = Config().get_gin_server_config()
+            eff_host = host or (gin_cfg.host or "").strip() or "127.0.0.1"
+            eff_port = port or str(gin_cfg.port or "").strip() or "8001"
+            return f"http://{eff_host}:{eff_port}"
+        except Exception:
+            return f"http://{host or '127.0.0.1'}:{port or '8001'}"
 
     # ------------------------------------------------------------------
     # Fail-closed Access Control Harness
@@ -470,15 +495,18 @@ class AdminHarnessTools:
                         "ok": True,
                         "agents": list(VECTOR_COLLECTION_MAP.keys()),
                         "collections": VECTOR_COLLECTION_MAP,
-                        "supported_document_types": DocumentLoader.supported_document_type(),
+                        "supported_document_types": _to_jsonable(DocumentLoader.supported_document_type()),
                     },
                     ensure_ascii=False,
+                    default=str,
                 )
 
             if params.action == "embed_status":
+                loader = self._loader_factory(MAIN_AGENT)
                 return json.dumps(
-                    {"ok": True, "embed_readiness": DocumentLoader.get_embed_readiness()},
+                    {"ok": True, "embed_readiness": _to_jsonable(loader.get_embed_readiness())},
                     ensure_ascii=False,
+                    default=str,
                 )
 
             agent_key = normalize_agent_type(params.agent)
@@ -486,16 +514,26 @@ class AdminHarnessTools:
 
             if params.action == "list_documents":
                 loader = self._loader_factory(collection_name)
-                docs = loader.get_list_saved_docs()
+                raw_docs = _to_jsonable(loader.get_list_saved_docs())
+                if isinstance(raw_docs, dict):
+                    doc_list = raw_docs.get("documents", [])
+                    total = raw_docs.get("total_documents", len(doc_list) if isinstance(doc_list, list) else 0)
+                elif isinstance(raw_docs, list):
+                    doc_list = raw_docs
+                    total = len(raw_docs)
+                else:
+                    doc_list = []
+                    total = 0
                 return json.dumps(
                     {
                         "ok": True,
                         "agent": agent_key,
                         "collection": collection_name,
-                        "count": len(docs),
-                        "documents": docs,
+                        "count": total,
+                        "documents": doc_list,
                     },
                     ensure_ascii=False,
+                    default=str,
                 )
 
             if params.action == "find_document":
@@ -503,7 +541,7 @@ class AdminHarnessTools:
                 if not source:
                     return json.dumps({"ok": False, "error": "Parameter `source` wajib diisi."}, ensure_ascii=False)
                 loader = self._loader_factory(collection_name)
-                count = loader.count_document_by_source(source)
+                count = int(loader.count_document_by_source(source) or 0)
                 return json.dumps(
                     {
                         "ok": True,
@@ -520,15 +558,25 @@ class AdminHarnessTools:
                 if not source:
                     return json.dumps({"ok": False, "error": "Parameter `source` wajib diisi untuk menghapus dokumen."}, ensure_ascii=False)
                 loader = self._loader_factory(collection_name)
-                deleted = loader.delete_document_by_source(source)
+                raw_del = _to_jsonable(loader.delete_document_by_source(source))
+                if isinstance(raw_del, dict):
+                    ok_del = bool(raw_del.get("deleted"))
+                    deleted_chunks = int(raw_del.get("deleted_vectors", 0) or 0)
+                    detail = raw_del
+                else:
+                    deleted_chunks = int(raw_del or 0)
+                    ok_del = deleted_chunks > 0
+                    detail = {"deleted": ok_del, "deleted_vectors": deleted_chunks}
                 return json.dumps(
                     {
-                        "ok": deleted > 0,
+                        "ok": ok_del,
                         "agent": agent_key,
                         "source": source,
-                        "deleted_chunks": deleted,
+                        "deleted_chunks": deleted_chunks,
+                        "detail": detail,
                     },
                     ensure_ascii=False,
+                    default=str,
                 )
 
             if params.action == "ingest_text":
@@ -657,17 +705,18 @@ class AdminHarnessTools:
 
     def _get_bot_config_doc(self) -> dict[str, Any]:
         # Prefer Go v1 API so normalization stays 100% canonical
+        base_url = self._resolve_wa_api_base_url()
         try:
-            resp = requests.get(f"{self._wa_api_base_url}/v1/bot-config", timeout=8)
+            resp = requests.get(f"{base_url}/v1/bot-config", timeout=8)
             if resp.ok:
                 payload = resp.json()
                 data = payload.get("data") if isinstance(payload, dict) else None
                 if isinstance(data, dict):
                     return data
         except Exception as exc:
-            logger.debug("Go /v1/bot-config GET fallback to MongoDB: %s", exc)
+            logger.debug("Go %s/v1/bot-config GET fallback to MongoDB: %s", base_url, exc)
 
-        col = MongoDB.get_collection("bot_config")
+        col = MongoDB.get_collection(MongoDB.MONGO_MANAGER_BOT_CONFIG_COLLECTION)
         doc = col.find_one({"config_name": "bot_behavior_config"}, {"_id": 0})
         if isinstance(doc, dict):
             return doc
@@ -691,17 +740,18 @@ class AdminHarnessTools:
         }
 
     def _put_bot_config_doc(self, merged: dict[str, Any]) -> dict[str, Any]:
+        base_url = self._resolve_wa_api_base_url()
         try:
-            resp = requests.put(f"{self._wa_api_base_url}/v1/bot-config", json=merged, timeout=8)
+            resp = requests.put(f"{base_url}/v1/bot-config", json=merged, timeout=8)
             if resp.ok:
                 payload = resp.json()
                 data = payload.get("data") if isinstance(payload, dict) else None
                 if isinstance(data, dict):
                     return data
         except Exception as exc:
-            logger.debug("Go /v1/bot-config PUT fallback to MongoDB: %s", exc)
+            logger.debug("Go %s/v1/bot-config PUT fallback to MongoDB: %s", base_url, exc)
 
-        col = MongoDB.get_collection("bot_config")
+        col = MongoDB.get_collection(MongoDB.MONGO_MANAGER_BOT_CONFIG_COLLECTION)
         merged["config_name"] = "bot_behavior_config"
         col.update_one({"config_name": "bot_behavior_config"}, {"$set": merged}, upsert=True)
         return merged
