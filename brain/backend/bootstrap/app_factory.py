@@ -3,7 +3,7 @@
 import logging
 from contextlib import asynccontextmanager
 
-from backend.interface.api.router import create_escalation_router, create_games_router, create_media_processing_router, create_scoring_agent
+from backend.interface.api.router import create_escalation_router, create_games_router, create_media_processing_router, create_peer_relay_router, create_scoring_agent
 from fastapi import FastAPI
 
 from backend.application.health import CheckHealthUseCase
@@ -130,7 +130,8 @@ def create_app() -> FastAPI:
     app.include_router(create_chat_agent_router(chat_agent_usecase), prefix="/api/v1")
     app.include_router(create_chat_agent_code_router(code_agent_usecase), prefix="/api/v1")
     app.include_router(create_chat_agent_research_router(research_agent_usecase), prefix="/api/v1")
-    app.include_router(create_chat_agent_reply_router(ReplyAgentUsecase()), prefix="/api/v1")
+    reply_agent_usecase = ReplyAgentUsecase()
+    app.include_router(create_chat_agent_reply_router(reply_agent_usecase), prefix="/api/v1")
     app.include_router(create_langsmith_getlist_router(ReportUseCase()), prefix="/api/v1")
     app.include_router(create_langsmith_select_run_router(ReportUseCase()), prefix="/api/v1")
     app.include_router(create_vector_store_router(), prefix="/api/v1")
@@ -140,6 +141,7 @@ def create_app() -> FastAPI:
     app.include_router(create_scoring_agent(ScoringAgent()), prefix="/api/v1")
     app.include_router(create_media_processing_router(), prefix="/api/v1")
     app.include_router(create_games_router(), prefix="/api/v1")
+    app.include_router(create_peer_relay_router(chat_agent_usecase, reply_agent_usecase), prefix="/api/v1")
 
 
 

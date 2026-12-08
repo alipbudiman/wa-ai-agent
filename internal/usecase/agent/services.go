@@ -260,6 +260,13 @@ func (h *Agents) wrapNoAccessHandler(v *events.Message, content InboxContent) bo
 		} else {
 			log.Printf("successfully processed auto-reply for user %s", senderNumber)
 		}
+	} else {
+		// Even when auto-reply-config is OFF, still capture incoming message into
+		// passive AI conversation memory (without sending any automatic reply) so
+		// the agent retains full context of received messages.
+		if v.Info.Chat.Server != types.GroupServer || h.groupMessageAddressesBot(v) {
+			go h.recordPassiveIncomingContext(v, resolvedSender, senderNumber, content.String())
+		}
 	}
 
 	storeResult := <-storeDone
@@ -411,6 +418,7 @@ func (h *Agents) HandleMessageEvent(v *events.Message) {
 		}
 		if contacts := h.procContactsArrayMessage(v); len(contacts) > 0 {
 			formatted := contactCardsArrayStringFormat(contacts)
+			go h.HandlePeerRelayIncoming(v, formatted)
 			if !h.wrapNoAccessHandler(v, InboxContent{
 				Message: formatted,
 			}) {
@@ -420,6 +428,7 @@ func (h *Agents) HandleMessageEvent(v *events.Message) {
 			return
 		}
 		if contact_info := h.procContactMessage(v); contact_info != nil {
+			go h.HandlePeerRelayIncoming(v, contactCardStringFormat(contact_info))
 			if !h.wrapNoAccessHandler(v, InboxContent{
 				ContactInfo: *contact_info,
 			}) {
@@ -441,6 +450,8 @@ func (h *Agents) HandleMessageEvent(v *events.Message) {
 				log.Printf("group moderation blocked/revoked message %s in %s", v.Info.ID, v.Info.Chat.String())
 				return
 			}
+			// Peer-to-Peer Proactive Relay: runs BY DEFAULT even when auto-reply-config is OFF.
+			go h.HandlePeerRelayIncoming(v, text)
 			if !h.wrapNoAccessHandler(v, InboxContent{
 				Message: text,
 			}) {

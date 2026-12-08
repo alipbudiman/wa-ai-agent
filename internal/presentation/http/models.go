@@ -34,6 +34,8 @@ type SendMessageRequest struct {
 	IsForwarded        bool                    `json:"is_forwarded,omitempty"`
 	ForwardingScore    uint32                  `json:"forwarding_score,omitempty"`
 	RichLink           *RichLinkPreviewRequest `json:"rich_link,omitempty"`
+	RequesterChatJID   string                  `json:"requester_chat_jid,omitempty"`
+	RequesterSenderJID string                  `json:"requester_sender_jid,omitempty"`
 }
 
 type SendFileRequest struct {
@@ -48,6 +50,8 @@ type SendFileRequest struct {
 	ReplyToParticipant string   `json:"reply_to_participant,omitempty"`
 	QuotedText         string   `json:"quoted_text,omitempty"`
 	Mentions           []string `json:"mentions,omitempty"`
+	RequesterChatJID   string   `json:"requester_chat_jid,omitempty"`
+	RequesterSenderJID string   `json:"requester_sender_jid,omitempty"`
 }
 
 type ReactMessageRequest struct {

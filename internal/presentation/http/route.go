@@ -130,6 +130,31 @@ func sendMessageHandler(waClient ports.WhatsAppClient, manager ports.Manager) gi
 			return
 		}
 
+		// Automatically register Peer-to-Peer Relay when an authorized requester asks the agent to message another target.
+		if strings.TrimSpace(req.RequesterChatJID) != "" {
+			receiverJID := strings.TrimSpace(req.Number)
+			if parsed, pErr := waClient.ParseJID(receiverJID); pErr == nil {
+				receiverJID = parsed.ToNonAD().String()
+			}
+			receiverName := ""
+			if contact, cErr := waClient.GetContact(context.Background(), receiverJID); cErr == nil {
+				if contact.FullName != "" {
+					receiverName = contact.FullName
+				} else if contact.PushName != "" {
+					receiverName = contact.PushName
+				}
+			}
+			_, _ = cfg_struct.UpsertPeerRelaySession(cfg_struct.PeerRelaySession{
+				RequesterChatJID:   strings.TrimSpace(req.RequesterChatJID),
+				RequesterSenderJID: strings.TrimSpace(req.RequesterSenderJID),
+				ReceiverJID:        receiverJID,
+				ReceiverPhoneKey:   cfg_struct.NormalizePhoneKey(receiverJID),
+				ReceiverName:       receiverName,
+				OriginalMessage:    req.Message,
+				OutboundMessageID:  msgID,
+			})
+		}
+
 		SuccessHTTPResp(c, http.StatusOK, "message sent successfully", gin.H{"message_id": msgID})
 	}
 }
@@ -181,6 +206,36 @@ func sendFileHandler(waClient ports.WhatsAppClient, manager ports.Manager) gin.H
 			ErrorHTTPResp(c, http.StatusInternalServerError, "failed to send file")
 			return
 		}
+
+		// Automatically register Peer-to-Peer Relay for cross-recipient file sends.
+		if strings.TrimSpace(req.RequesterChatJID) != "" {
+			receiverJID := strings.TrimSpace(req.Number)
+			if parsed, pErr := waClient.ParseJID(receiverJID); pErr == nil {
+				receiverJID = parsed.ToNonAD().String()
+			}
+			receiverName := ""
+			if contact, cErr := waClient.GetContact(context.Background(), receiverJID); cErr == nil {
+				if contact.FullName != "" {
+					receiverName = contact.FullName
+				} else if contact.PushName != "" {
+					receiverName = contact.PushName
+				}
+			}
+			summary := strings.TrimSpace(req.Caption)
+			if summary == "" {
+				summary = fmt.Sprintf("[File sent: %s]", req.FilePath)
+			}
+			_, _ = cfg_struct.UpsertPeerRelaySession(cfg_struct.PeerRelaySession{
+				RequesterChatJID:   strings.TrimSpace(req.RequesterChatJID),
+				RequesterSenderJID: strings.TrimSpace(req.RequesterSenderJID),
+				ReceiverJID:        receiverJID,
+				ReceiverPhoneKey:   cfg_struct.NormalizePhoneKey(receiverJID),
+				ReceiverName:       receiverName,
+				OriginalMessage:    summary,
+				OutboundMessageID:  msgID,
+			})
+		}
+
 		SuccessHTTPResp(c, http.StatusOK, "file sent successfully", gin.H{"message_id": msgID})
 	}
 }

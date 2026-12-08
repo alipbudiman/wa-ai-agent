@@ -202,6 +202,9 @@ class WhatsAppIntegration:
                 )
                 
             body: dict = {"number": number, "message": message}
+            if is_different_recipient and sender:
+                body["requester_chat_jid"] = sender
+                body["requester_sender_jid"] = sender
             if reply_to_message_id:
                 body["reply_to_message_id"] = reply_to_message_id.strip()
             if reply_to_participant:
@@ -501,6 +504,9 @@ class WhatsAppIntegration:
                 file_payload["reply_to_participant"] = reply_to_participant.strip()
             if mentions:
                 file_payload["mentions"] = [str(m).strip() for m in mentions if str(m).strip()]
+            if is_different_recipient and sender:
+                file_payload["requester_chat_jid"] = sender
+                file_payload["requester_sender_jid"] = sender
 
             response = requests.post(
                 f"{self.__get_self_url()}message/send-file",

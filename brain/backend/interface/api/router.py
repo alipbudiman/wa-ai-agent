@@ -927,3 +927,62 @@ def create_games_router() -> APIRouter:
         return engine.execute_command(req.game, req.payload)
 
     return router
+
+
+class PassiveContextRequest(BaseModel):
+    thread_id: str
+    user_number: str
+    message: str
+    contact_name: str = ""
+    chat_jid: str = ""
+    is_group: bool = False
+
+
+class ProactiveRelayNotifyRequest(BaseModel):
+    session_id: str
+    requester_chat_jid: str
+    requester_sender_jid: str = ""
+    receiver_jid: str
+    receiver_name: str = ""
+    original_message: str = ""
+    reply_text: str
+    reply_count: int = 1
+    turns: list[dict] = Field(default_factory=list)
+
+
+def create_peer_relay_router(chat_agent: ChatAgentUseCase, reply_agent: ReplyAgentUsecase) -> APIRouter:
+    from backend.application.ai.tools.peer_relay import PeerRelayService
+
+    router = APIRouter(prefix="/relay", tags=["relay"])
+    service = PeerRelayService(
+        chat_agent=chat_agent,
+        reply_agent=reply_agent,
+        wa_integration=getattr(chat_agent, "wa_integration_tool", None),
+    )
+
+    @router.post("/passive-context")
+    def record_passive_context(req: PassiveContextRequest):
+        return service.record_passive_context(
+            thread_id=req.thread_id,
+            user_number=req.user_number,
+            message=req.message,
+            contact_name=req.contact_name,
+            chat_jid=req.chat_jid,
+            is_group=req.is_group,
+        )
+
+    @router.post("/proactive-notify")
+    def proactive_notify(req: ProactiveRelayNotifyRequest):
+        return service.proactive_notify(
+            session_id=req.session_id,
+            requester_chat_jid=req.requester_chat_jid,
+            requester_sender_jid=req.requester_sender_jid,
+            receiver_jid=req.receiver_jid,
+            receiver_name=req.receiver_name,
+            original_message=req.original_message,
+            reply_text=req.reply_text,
+            reply_count=req.reply_count,
+            turns=req.turns,
+        )
+
+    return router

@@ -50,6 +50,7 @@ from backend.application.ai.memory.media_library import MediaLibraryStore
 from backend.application.ai.tools.poll import PollTools
 from backend.application.ai.tools.utilities import UtilityTools
 from backend.application.ai.tools.games import GroupGamesEngine
+from backend.application.ai.tools.peer_relay import PeerRelayService
 from config.config import Config, BASE_DIR
 
 from langgraph.graph import StateGraph, START, END # pyright: ignore[reportMissingTypeStubs]
@@ -210,6 +211,11 @@ class ChatAgentUseCase:
         self.tools_builder = ToolsBuilder()
         self.agent_reply = ReplyAgentUsecase()
         self.reply_memory = self.agent_reply.memory_store
+        self.peer_relay = PeerRelayService(
+            chat_agent=self,
+            reply_agent=self.agent_reply,
+            wa_integration=self.wa_integration_tool,
+        )
         self.agent_code = AgentCodeUsecase()
         self.agent_reaserch = ResearchAgentUsecase()
         self.doc_loader = DocumentLoader(collection_name=MAIN_AGENT)
@@ -1410,6 +1416,7 @@ class ChatAgentUseCase:
             self.games_engine.make_tebak_gambar_tool(),
             self.games_engine.make_gacha_card_tool(),
             self.games_engine.make_minesweeper_tool(),
+            self.peer_relay.make_manage_peer_relay_tool(requester_chat_jid=sender, requester_sender_jid=actor),
             self.terminalx_tool.simple_exec(sender=sender),
             self.filex_tool.generate_images(sender=sender),
             # scheduled AI task tools (admin-only, bound to human actor identity;

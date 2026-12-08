@@ -109,6 +109,8 @@ type CommandCollection struct {
 	GachaCardGameCmd         CommandInfo
 	MyGachaGameCmd           CommandInfo
 	MinesweeperGameCmd       CommandInfo
+	ListPeerRelaysCmd        CommandInfo
+	ClosePeerRelayCmd        CommandInfo
 }
 
 type CommandAction func(*Agents, CommandArgs)

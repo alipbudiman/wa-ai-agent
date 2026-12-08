@@ -496,6 +496,18 @@ func RegisteredCommands() CommandCollection {
 			Command:     "/minesweeper",
 			Function:    (*Agents).MinesweeperGameCmd,
 		},
+		ListPeerRelaysCmd: CommandInfo{
+			Name:        "List Peer Relays",
+			Description: "List active peer-to-peer message relay sessions (sender <-> receiver).",
+			Command:     "/relays",
+			Function:    (*Agents).ListPeerRelaysCmd,
+		},
+		ClosePeerRelayCmd: CommandInfo{
+			Name:        "Close Peer Relay",
+			Description: "Close an active peer-to-peer relay session (/relay-close <id|number|all>).",
+			Command:     "/relay-close",
+			Function:    (*Agents).ClosePeerRelayCmd,
+		},
 	}
 }
 
@@ -575,6 +587,8 @@ func (c CommandCollection) All() []CommandInfo {
 		c.GachaCardGameCmd,
 		c.MyGachaGameCmd,
 		c.MinesweeperGameCmd,
+		c.ListPeerRelaysCmd,
+		c.ClosePeerRelayCmd,
 	}
 }
 
@@ -800,6 +814,17 @@ func (h *Agents) SendPendingMessageFromAgent(args CommandArgs) {
 	)
 
 	resolvedSender := h.resolveSender(args.Evt)
+	// Keep peer-to-peer link between authorized requester and receiver so replies
+	// are proactively routed back even when auto-reply-config is OFF.
+	h.registerPeerRelayOutbound(
+		args.Evt.Info.Chat.ToNonAD().String(),
+		resolvedSender.ToNonAD().String(),
+		args.Evt.Info.PushName,
+		new_jid.ToNonAD().String(),
+		name,
+		pending_msg.Message,
+		"",
+	)
 	recipientHistoryMessage := fmt.Sprintf(
 		"SYSTEM EVENT: The AI agent sent this WhatsApp message to this thread on behalf of %s.\nSent message:\n%s",
 		resolvedSender.String(),
@@ -1135,6 +1160,19 @@ func (h *Agents) SendPendingFileFromAgent(args CommandArgs) {
 		)
 
 		resolvedSender := h.resolveSender(args.Evt)
+		fileSummary := strings.TrimSpace(pending_file.PendingCaption)
+		if fileSummary == "" {
+			fileSummary = fmt.Sprintf("[File sent: %s]", pending_file.PendingFile)
+		}
+		h.registerPeerRelayOutbound(
+			args.Evt.Info.Chat.ToNonAD().String(),
+			resolvedSender.ToNonAD().String(),
+			args.Evt.Info.PushName,
+			new_jid.ToNonAD().String(),
+			name,
+			fileSummary,
+			"",
+		)
 		recipientHistoryMessage := fmt.Sprintf(
 			"SYSTEM EVENT: The AI agent sent a WhatsApp file to this thread on behalf of %s.\nFile: %s\nCaption: %s",
 			resolvedSender.String(),

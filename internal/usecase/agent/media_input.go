@@ -369,6 +369,7 @@ func (h *Agents) handleIncomingMediaEvent(v *events.Message) bool {
 			return true
 		}
 		log.Printf("transcribed voice note from %s: %s", v.Info.Chat.String(), transcript)
+		go h.HandlePeerRelayIncoming(v, "[Voice Note] "+transcript)
 		if !h.wrapNoAccessHandler(v, InboxContent{Message: transcript}) {
 			h.procTextMessage(v, transcript)
 		}
@@ -376,6 +377,7 @@ func (h *Agents) handleIncomingMediaEvent(v *events.Message) bool {
 	}
 
 	prompt := formatMediaPrompt(artifact, "")
+	go h.HandlePeerRelayIncoming(v, prompt)
 	if !h.wrapNoAccessHandler(v, InboxContent{Message: prompt}) {
 		h.ChatHandler(v, prompt)
 	}
