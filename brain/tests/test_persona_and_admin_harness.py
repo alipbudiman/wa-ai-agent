@@ -495,6 +495,64 @@ def test_multimodal_vision_first_and_document_reader():
             pass
 
 
+def test_llm_hitl_risk_detection_and_multi_option_flow():
+    from backend.application.ai.helper.hitl_llm import LLMHITLManager, detect_risky_command
+
+    # 1. Regression from screenshot: 'dd' inside hex filename ADD6B... MUST NOT false-positive!
+    safe_cmd = "python3 /app/playground/decode_qr.py /app/playground/incoming/e268c44a925b4f96/image_AC9ACCF8E8624793ADD6B694721EA498.jpg"
+    risky, _ = detect_risky_command(safe_cmd)
+    assert risky is False, "Harmless QR decode command with hex ADD6B must NOT trigger HITL"
+
+    assert detect_risky_command("python3 format_report.py --normal")[0] is False
+
+    # 2. Genuine destructive / chained commands MUST be flagged
+    for bad_cmd in [
+        "rm -rf /app/playground/tmp",
+        "dd if=/dev/zero of=out.bin bs=1M count=1",
+        "ls /app/playground && rm old.txt",
+        "docker compose down -v",
+        "echo hacked > /tmp/x",
+    ]:
+        flag, reason = detect_risky_command(bad_cmd)
+        assert flag is True and reason, f"Expected risky flag for: {bad_cmd}"
+
+    # 3. Contextual LLM confirmation prompt + 4-way decision classification
+    fake_ai = _FakeAI([
+        "Sebelum saya hapus folder sementara `/app/playground/tmp`, konfirmasi dulu ya:\n• 1 / ok → Jalankan\n• 2 / batal → Batalkan\n• 3 / ubah → Revisi\n• 4 / detail → Penjelasan",
+        json.dumps({"decision": "modify", "modification_note": "hapus file .log saja jangan seluruh folder"}),
+        "Penjelasan detail: perintah ini akan menghapus folder secara permanen dan tidak bisa di-undo.",
+        "Siap, penghapusan sudah dibatalkan ya.",
+    ])
+    mgr = LLMHITLManager(llm_factory=lambda **_kw: fake_ai.LLM())
+    flagged = [({"name": "delete_file_dir", "args": {"file_path": "/app/playground/tmp"}}, "menghapus file/folder secara permanen")]
+
+    msg = mgr.build_confirmation_message(flagged_calls=flagged, user_request="Bersihkan folder tmp dong")
+    assert "konfirmasi" in msg.lower() and "1" in msg and "4" in msg
+
+    # Fast-path shortcuts
+    assert mgr.classify_decision(user_reply="1", flagged_calls=flagged)[0] == "approve"
+    assert mgr.classify_decision(user_reply="ok gas", flagged_calls=flagged)[0] == "approve"
+    assert mgr.classify_decision(user_reply="2", flagged_calls=flagged)[0] == "cancel"
+    assert mgr.classify_decision(user_reply="gausah deh", flagged_calls=flagged)[0] == "cancel"
+    assert mgr.classify_decision(user_reply="4", flagged_calls=flagged)[0] == "explain"
+    assert mgr.classify_decision(user_reply="kenapa?", flagged_calls=flagged)[0] == "explain"
+    assert mgr.classify_decision(user_reply="3 hapus log aja", flagged_calls=flagged)[0] == "modify"
+
+    # Natural-language LLM classification -> modify
+    dec, note = mgr.classify_decision(
+        user_reply="tunggu, jangan hapus seluruh foldernya, bersihkan file log yang lama saja ya",
+        flagged_calls=flagged,
+        last_prompt=msg,
+    )
+    assert dec == "modify" and "log" in note
+
+    # Detail explanation & cancel message
+    exp = mgr.build_detail_explanation(flagged_calls=flagged, user_question="bisa di undo ga?", user_request="Bersihkan tmp")
+    assert "permanen" in exp.lower()
+    cnl = mgr.build_cancel_message(flagged_calls=flagged, user_reply="batal aja")
+    assert "batal" in cnl.lower()
+
+
 if __name__ == "__main__":
     test_compose_system_message_and_skill_json()
     test_persona_store_crud_and_transfer()
@@ -502,4 +560,5 @@ if __name__ == "__main__":
     test_admin_harness_fail_closed_and_crud()
     test_dynamic_reply_persona_and_broadcast_modes()
     test_multimodal_vision_first_and_document_reader()
+    test_llm_hitl_risk_detection_and_multi_option_flow()
     print("ALL PERSONA & ADMIN HARNESS TESTS PASSED!")

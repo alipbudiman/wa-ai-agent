@@ -42,6 +42,7 @@ from backend.application.ai.helper.subtask_manager import (
     wrap_with_execution_mode,
 )
 from backend.application.ai.helper.reaction_subprocess import ReactionSubprocess
+from backend.application.ai.helper.hitl_llm import LLMHITLManager, detect_risky_command
 from backend.application.ai.reply import ReplyAgentUsecase
 from backend.application.media.stt_ocr import MediaProcessingService
 from backend.application.ai.tools.group_chat_tools import GroupChatTools
@@ -232,6 +233,8 @@ class ChatAgentUseCase:
         self.langgraph_file_manager_tools = self.langgraph_file_manager.get_tools()
         logger.info("FileManagementToolkit root_dir=%s", self.langgraph_file_manager_root)
         self.checkpointer = MongoDB.get_checkpointer()
+        self.hitl_manager = LLMHITLManager(llm_factory=self.__llm)
+        self._pending_sensitive_meta: dict[str, dict[str, Any]] = {}
         self.__init_langsmith()
         self.react_graph = self.__agent_logic()
         
@@ -855,24 +858,30 @@ class ChatAgentUseCase:
         return []
 
     def __tool_call_requires_confirmation(self, tool_call: dict) -> tuple[bool, str]:
-        """Determine whether a tool call requires explicit human confirmation."""
+        """Determine whether a tool call requires explicit human confirmation.
+
+        Uses word-boundary & shell-operator risk detection instead of naive
+        substring checks so harmless filenames (like hex IDs containing 'dd')
+        never cause false positives.
+        """
         tool_name = str(tool_call.get("name") or "").strip()
         if not tool_name:
             return False, ""
 
         if tool_name in self._sensitive_tools:
-            return True, "sensitive_action"
+            return True, "menghapus file/folder secara permanen"
+
+        if tool_name == self.terminalx_tool.simple_exec.__name__:
+            args = self.__coerce_tool_args(tool_call.get("args"))
+            command = str(args.get("command") or "").strip()
+            return detect_risky_command(command)
 
         decision_rule = self._need_decide.get(tool_name)
         if not decision_rule:
             return False, ""
 
-        args_text = json.dumps(self.__coerce_tool_args(tool_call.get("args")), ensure_ascii=False).lower()
-        markers = [str(marker).lower() for marker in decision_rule.get("sensitive", [])]
-        if any(marker and marker in args_text for marker in markers):
-            return True, "risky_command"
-
-        return False, ""
+        args_text = json.dumps(self.__coerce_tool_args(tool_call.get("args")), ensure_ascii=False)
+        return detect_risky_command(args_text)
 
     def __pending_confirmation_calls(self, state: State) -> list[tuple[dict, str]]:
         """Collect tool calls that should be gated by human confirmation."""
@@ -1155,34 +1164,30 @@ class ChatAgentUseCase:
 
         if self._pending_sensitive_tool_calls.get(sender):
             decision_text = self.__latest_user_text(state, max_messages=1)
-            decision = ""
-            try:
-                if self.__uses_minimax_provider():
-                    decision_response = self.__llm(reasoning=False).invoke([
-                        SystemMessage(content=(
-                            "Classify the user's latest confirmation response. "
-                            "Return exactly one word: approve or cancel."
-                        )),
-                        HumanMessage(content=decision_text),
-                    ])
-                    decision = minimax_helper.parse_approval_decision(
-                        self.__content_to_text(getattr(decision_response, "content", decision_response))
-                    )
-                else:
-                    structured_decision = self.__llm(reasoning=True, structured_output=FeedBackType).invoke(
-                        "Analyze the following user input and classify whether the user approves or cancels. "
-                        "Return JSON that matches this schema exactly: {\"is_approved\":\"approve\"} or {\"is_approved\":\"cancel\"}.\n\n"
-                        f"User input: ```{decision_text}```"
-                    )
-                    decision = minimax_helper.parse_approval_decision(getattr(structured_decision, "is_approved", ""))
-            except Exception as err:
-                logger.warning("Sensitive action feedback classification failed for %s: %s", sender, err)
-                decision = minimax_helper.parse_approval_decision(decision_text)
+            meta = self._pending_sensitive_meta.get(sender, {})
+            flagged_calls = meta.get("flagged_calls") or [
+                (call, self.__tool_call_requires_confirmation(call)[1])
+                for call in self._pending_sensitive_tool_calls.get(sender, [])
+            ]
+            last_prompt = str(self._human_interrup_chche.get(sender) or "")
+            decision, _mod_note = self.hitl_manager.classify_decision(
+                user_reply=decision_text,
+                flagged_calls=flagged_calls,
+                last_prompt=last_prompt,
+            )
 
             if decision == "approve":
                 return "confirm_sensitive_tools"
             if decision == "cancel":
                 return "cancel_sensitive_tools"
+            if decision == "explain":
+                return "explain_sensitive_tools"
+            if decision == "modify":
+                # Clear old pending sensitive calls and let assistant re-plan with user's revision
+                self._pending_sensitive_tool_calls.pop(sender, None)
+                self._pending_sensitive_meta.pop(sender, None)
+                self._human_interrup_chche.pop(sender, None)
+                return "assistant"
             return "human_feedback"
 
         if not recent_user_messages:
@@ -1642,7 +1647,7 @@ class ChatAgentUseCase:
         return sys_msg
     
     def __human_feedback(self, state: State):
-        """Ask for confirmation before executing sensitive/risky tool calls."""
+        """Ask for LLM-generated contextual confirmation before executing sensitive/risky tool calls."""
         sender = state.get("sender", "")
 
         latest_tool_calls = self.__latest_ai_tool_calls(state)
@@ -1650,6 +1655,11 @@ class ChatAgentUseCase:
 
         if latest_tool_calls and flagged_calls:
             self._pending_sensitive_tool_calls[sender] = latest_tool_calls
+            user_request = self.__latest_user_text(state, max_messages=1).strip()
+            self._pending_sensitive_meta[sender] = {
+                "user_request": user_request,
+                "flagged_calls": flagged_calls,
+            }
         else:
             cached_calls = self._pending_sensitive_tool_calls.get(sender, [])
             flagged_calls = []
@@ -1660,30 +1670,69 @@ class ChatAgentUseCase:
 
         if not flagged_calls:
             self._pending_sensitive_tool_calls.pop(sender, None)
+            self._pending_sensitive_meta.pop(sender, None)
             self._human_interrup_chche.pop(sender, None)
             return {
                 "messages": [
                     AIMessage(
-                        content="There is no sensitive action waiting for confirmation."
+                        content="Tidak ada aksi sensitif yang sedang menunggu konfirmasi."
                     )
                 ]
             }
 
-        feedback_message = self.__build_human_feedback_message(flagged_calls)
+        meta = self._pending_sensitive_meta.get(sender, {})
+        user_request = str(meta.get("user_request") or self.__latest_user_text(state, max_messages=1)).strip()
+        recent_context = self.__fallback_state_excerpt(state.get("messages", []), max_messages=4, max_chars=900)
+        persona_hint = ""
+        try:
+            p = self.persona_store.get_persona("main")
+            if p.enabled and p.persona:
+                persona_hint = p.persona
+        except Exception:
+            pass
+
+        feedback_message = self.hitl_manager.build_confirmation_message(
+            flagged_calls=flagged_calls,
+            user_request=user_request,
+            recent_context=recent_context,
+            persona_hint=persona_hint,
+        )
         self._human_interrup_chche[sender] = feedback_message
         return {"messages": [AIMessage(content=feedback_message)]}
+
+    def __explain_sensitive_tools(self, state: State):
+        """Answer clarifying questions about pending sensitive tool calls while keeping them queued."""
+        sender = state.get("sender", "")
+        meta = self._pending_sensitive_meta.get(sender, {})
+        flagged_calls = meta.get("flagged_calls") or [
+            (call, self.__tool_call_requires_confirmation(call)[1])
+            for call in self._pending_sensitive_tool_calls.get(sender, [])
+        ]
+        if not flagged_calls:
+            return {
+                "messages": [AIMessage(content="Tidak ada aksi yang sedang menunggu konfirmasi saat ini.")]
+            }
+        user_question = self.__latest_user_text(state, max_messages=1).strip()
+        user_request = str(meta.get("user_request") or "").strip()
+        explanation = self.hitl_manager.build_detail_explanation(
+            flagged_calls=flagged_calls,
+            user_question=user_question,
+            user_request=user_request,
+        )
+        return {"messages": [AIMessage(content=explanation)]}
 
     def __confirm_sensitive_tools(self, state: State):
         """Resume execution by replaying previously approved tool calls."""
         sender = state.get("sender", "")
         pending_calls = self._pending_sensitive_tool_calls.pop(sender, [])
+        self._pending_sensitive_meta.pop(sender, None)
         self._human_interrup_chche.pop(sender, None)
 
         if not pending_calls:
             return {
                 "messages": [
                     AIMessage(
-                        content="There is no sensitive action waiting for confirmation."
+                        content="Tidak ada aksi sensitif yang sedang menunggu konfirmasi."
                     )
                 ]
             }
@@ -1697,7 +1746,7 @@ class ChatAgentUseCase:
             return {
                 "messages": [
                     AIMessage(
-                        content="Confirmation received, but the sensitive action is invalid."
+                        content="Konfirmasi diterima, tetapi detail aksi pending tidak valid."
                     )
                 ]
             }
@@ -1705,15 +1754,18 @@ class ChatAgentUseCase:
         return {"messages": [AIMessage(content="", tool_calls=normalized_calls)]}
 
     def __cancel_sensitive_tools(self, state: State):
-        """Cancel pending sensitive execution after human rejection."""
+        """Cancel pending sensitive execution after human rejection with contextual LLM reply."""
         sender = state.get("sender", "")
-        self._pending_sensitive_tool_calls.pop(sender, None)
+        meta = self._pending_sensitive_meta.pop(sender, {})
+        pending_calls = self._pending_sensitive_tool_calls.pop(sender, [])
         self._human_interrup_chche.pop(sender, None)
-        return {
-            "messages": [
-                AIMessage(content="Okay, sensitive action canceled.")
-            ]
-        }
+        flagged_calls = meta.get("flagged_calls") or [(c, "") for c in pending_calls]
+        user_reply = self.__latest_user_text(state, max_messages=1).strip()
+        cancel_msg = self.hitl_manager.build_cancel_message(
+            flagged_calls=flagged_calls,
+            user_reply=user_reply,
+        )
+        return {"messages": [AIMessage(content=cancel_msg)]}
 
     def __agent_logic(self):
         """
@@ -1745,6 +1797,7 @@ class ChatAgentUseCase:
         builder.add_node("assistant", self.__assistant)
         builder.add_node("direct_chat", self.__direct_chat)
         builder.add_node("human_feedback", self.__human_feedback)
+        builder.add_node("explain_sensitive_tools", self.__explain_sensitive_tools)
         builder.add_node("confirm_sensitive_tools", self.__confirm_sensitive_tools)
         builder.add_node("cancel_sensitive_tools", self.__cancel_sensitive_tools)
         # ToolNode runs only the configured tool functions.
@@ -1760,12 +1813,14 @@ class ChatAgentUseCase:
                 "direct_chat": "direct_chat",  # No-tool path.
                 "assistant": "pre_assistant",   # Tool-enabled path.
                 "human_feedback": "human_feedback",
+                "explain_sensitive_tools": "explain_sensitive_tools",
                 "confirm_sensitive_tools": "confirm_sensitive_tools",
                 "cancel_sensitive_tools": "cancel_sensitive_tools",
             }
         )
 
         builder.add_edge("human_feedback", END)
+        builder.add_edge("explain_sensitive_tools", END)
         builder.add_edge("cancel_sensitive_tools", END)
         builder.add_edge("confirm_sensitive_tools", "tools")
 
