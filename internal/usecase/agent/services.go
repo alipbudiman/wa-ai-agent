@@ -231,7 +231,8 @@ func (h *Agents) wrapNoAccessHandler(v *events.Message, content InboxContent) bo
 		storeDone <- Result{Value: "message stored to inbox successfully"}
 	}()
 
-	if h.config.App.AIReply.Enable != nil && h.config.App.AIReply.Enable() {
+	workflowOwnsReply := h.HasActivePeerRelayWorkflow(v)
+	if h.config.App.AIReply.Enable != nil && h.config.App.AIReply.Enable() && !workflowOwnsReply {
 		// In a group the bot only auto-replies when addressed (@mention or a
 		// reply quoting the bot); DMs always proceed. See groupMessageAddressesBot.
 		continueAutoReply := h.groupMessageAddressesBot(v)

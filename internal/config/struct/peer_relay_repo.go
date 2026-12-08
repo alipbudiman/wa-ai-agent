@@ -45,6 +45,7 @@ type PeerRelaySession struct {
 	LastReplyText      string          `bson:"last_reply_text,omitempty" json:"last_reply_text,omitempty"`
 	LastReplyAt        time.Time       `bson:"last_reply_at,omitempty" json:"last_reply_at,omitempty"`
 	Turns              []PeerRelayTurn `bson:"turns,omitempty" json:"turns,omitempty"`
+	Workflow           bson.M          `bson:"workflow,omitempty" json:"workflow,omitempty"`
 	CreatedAt          time.Time       `bson:"created_at" json:"created_at"`
 	UpdatedAt          time.Time       `bson:"updated_at" json:"updated_at"`
 	ExpiresAt          time.Time       `bson:"expires_at" json:"expires_at"`
@@ -146,6 +147,9 @@ func UpsertPeerRelaySession(session PeerRelaySession) (*PeerRelaySession, error)
 		if session.OutboundMessageID != "" {
 			existing.OutboundMessageID = session.OutboundMessageID
 		}
+		if len(session.Workflow) > 0 {
+			existing.Workflow = session.Workflow
+		}
 		existing.AutoRelayEnabled = true
 		existing.Status = "active"
 		existing.UpdatedAt = now
@@ -229,6 +233,25 @@ func FindActivePeerRelaysByReceiver(chatJID, senderJID, senderPhoneKey, quotedMs
 		return nil, err
 	}
 	return sessions, nil
+}
+
+// SessionHasActiveWorkflow reports whether a peer relay session has an active
+// autonomous data-gathering / follow-up workflow harness attached.
+func SessionHasActiveWorkflow(sess PeerRelaySession) bool {
+	if len(sess.Workflow) == 0 {
+		return false
+	}
+	enabled, _ := sess.Workflow["enabled"].(bool)
+	if !enabled {
+		return false
+	}
+	status, _ := sess.Workflow["status"].(string)
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "awaiting_reply", "clarifying":
+		return true
+	default:
+		return false
+	}
 }
 
 // RecordPeerRelayReply appends a reply from the receiver and extends session TTL.

@@ -39,9 +39,11 @@ type proactiveRelayNotifyPayload struct {
 }
 
 type proactiveRelayNotifyResponse struct {
-	Success   bool   `json:"success"`
-	Delivered bool   `json:"delivered"`
-	Message   string `json:"message"`
+	Success         bool   `json:"success"`
+	Delivered       bool   `json:"delivered"`
+	WorkflowHandled bool   `json:"workflow_handled,omitempty"`
+	ActionTaken     string `json:"action_taken,omitempty"`
+	Message         string `json:"message"`
 }
 
 func resolveBrainAPIBaseURL() string {
@@ -160,6 +162,48 @@ func (h *Agents) registerPeerRelayOutbound(requesterChatJID, requesterSenderJID,
 	}
 }
 
+// HasActivePeerRelayWorkflow checks synchronously whether the incoming message
+// belongs to an active peer-relay workflow harness (e.g. waiting for a peer's
+// answer to clarify/extract data and trigger downstream actions). When true,
+// callers should skip competing Reply Agent auto-replies so the peer receives
+// only the workflow harness's purposeful follow-up (while still recording Inbox).
+func (h *Agents) HasActivePeerRelayWorkflow(v *events.Message) bool {
+	if v == nil || v.Info.IsFromMe {
+		return false
+	}
+	resolvedSender := h.resolveSender(v).ToNonAD()
+	senderJID := resolvedSender.String()
+	senderPhoneKey := cfg_struct.NormalizePhoneKey(senderJID)
+	chatJID := v.Info.Chat.ToNonAD().String()
+
+	quotedID := ""
+	if v.Message != nil {
+		if ci := getMessageContextInfo(v.Message); ci != nil {
+			quotedID = strings.TrimSpace(ci.GetStanzaID())
+		}
+	}
+
+	sessions, err := cfg_struct.FindActivePeerRelaysByReceiver(chatJID, senderJID, senderPhoneKey, quotedID)
+	if err != nil || len(sessions) == 0 {
+		return false
+	}
+	for _, sess := range sessions {
+		reqPhoneKey := cfg_struct.NormalizePhoneKey(sess.RequesterSenderJID)
+		if strings.EqualFold(senderJID, sess.RequesterSenderJID) ||
+			strings.EqualFold(chatJID, sess.RequesterChatJID) ||
+			(reqPhoneKey != "" && reqPhoneKey == senderPhoneKey) {
+			continue
+		}
+		if strings.HasSuffix(sess.ReceiverJID, "@g.us") && !strings.EqualFold(chatJID, sess.ReceiverJID) {
+			continue
+		}
+		if cfg_struct.SessionHasActiveWorkflow(sess) {
+			return true
+		}
+	}
+	return false
+}
+
 // HandlePeerRelayIncoming checks whether an incoming message is a reply from a receiver
 // in an active peer-to-peer relay session. Runs BY DEFAULT even when auto-reply-config is OFF.
 // Replies are routed strictly peer-to-peer back to the original RequesterChatJID (NEVER
@@ -242,7 +286,7 @@ func (h *Agents) notifyPeerRelayProactively(sess cfg_struct.PeerRelaySession, re
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 120 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("peer-relay: brain proactive-notify failed for session %s: %v", sess.SessionID, err)

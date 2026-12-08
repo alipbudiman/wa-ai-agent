@@ -986,8 +986,8 @@ def create_peer_relay_router(chat_agent: ChatAgentUseCase, reply_agent: ReplyAge
         )
 
     @router.post("/proactive-notify")
-    def proactive_notify(req: ProactiveRelayNotifyRequest):
-        return service.proactive_notify(
+    async def proactive_notify(req: ProactiveRelayNotifyRequest):
+        return await service.proactive_notify(
             session_id=req.session_id,
             requester_chat_jid=req.requester_chat_jid,
             requester_sender_jid=req.requester_sender_jid,

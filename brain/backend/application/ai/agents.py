@@ -1430,6 +1430,7 @@ class ChatAgentUseCase:
             self.games_engine.make_gacha_card_tool(),
             self.games_engine.make_minesweeper_tool(),
             self.peer_relay.make_manage_peer_relay_tool(requester_chat_jid=sender, requester_sender_jid=actor),
+            self.peer_relay.make_configure_workflow_tool(requester_chat_jid=sender, requester_sender_jid=actor),
             *self.admin_harness.make_all_tools(actor=actor),
             self.terminalx_tool.simple_exec(sender=sender),
             self.filex_tool.generate_images(sender=sender),
@@ -2403,7 +2404,7 @@ class ChatAgentUseCase:
                 send_to,
             )
 
-    async def RunScheduledTurn(self, messages: str, number: str, thread_id: str) -> str:
+    async def RunScheduledTurn(self, messages: str, number: str, thread_id: str, actor: str | None = None) -> str:
         """
         Run one autonomous main-agent turn for a scheduled task.
 
@@ -2461,10 +2462,11 @@ class ChatAgentUseCase:
                 ))
             ]
 
+            effective_actor = (actor or number or "").strip()
             result = await self.react_graph.ainvoke({
                 "messages": input_messages,
                 "sender": number,
-                "actor": number,
+                "actor": effective_actor,
                 "rag_query": messages,
                 "rag_context": "",
                 "custom_tool_query": messages,
