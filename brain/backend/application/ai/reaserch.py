@@ -770,7 +770,7 @@ class ResearchAgentUsecase:
 
         if not isinstance(answer, AIMessage):
             answer = AIMessage(content=self.__content_to_text(answer))
-        if tools and not executed_custom_tool_context and self.__uses_textual_tool_calls():
+        if tools and not executed_custom_tool_context:
             answer = self.__coerce_textual_tool_response(answer, tools)
         
         # Append it to state
@@ -924,7 +924,7 @@ class ResearchAgentUsecase:
             if not results_message:
                 results_message = "I could not generate a valid answer from the research process."
 
-            results_message = minimax_helper.strip_think(results_message)
+            results_message = minimax_helper.strip_textual_tool_calls(minimax_helper.strip_think(results_message))
             if not results_message:
                 results_message = "I could not generate a valid answer from the research process."
 

@@ -25,7 +25,7 @@ from typing import Any, Literal
 
 import requests
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 from backend.application.ai.models import CODE_AGENT, MAIN_AGENT, REASEARCH_AGENT, REPLY_AGENT
 from backend.application.ai.persona import (
@@ -241,7 +241,8 @@ class RecommendBuildPersonaInput(BaseModel):
 
 class ManageReplyAdditionalContextInput(BaseModel):
     action: Literal["set", "get", "clear", "list"] = Field(
-        description="Action on per-guest additional context for Reply Agent."
+        validation_alias=AliasChoices("action", "operation"),
+        description="Action on per-guest additional context for Reply Agent.",
     )
     guest_identifier: str = Field(
         default="",
@@ -263,7 +264,8 @@ class ManageReplyAdditionalContextInput(BaseModel):
 
 class ManageReplyIsolationInstructionInput(BaseModel):
     action: Literal["set", "get", "clear", "list"] = Field(
-        description="Action on per-chat isolation_instruction for Reply Agent."
+        validation_alias=AliasChoices("action", "operation"),
+        description="Action on per-chat isolation_instruction for Reply Agent.",
     )
     guest_identifier: str = Field(
         default="",
@@ -299,7 +301,10 @@ class ManageReplyMemoryStorageInput(BaseModel):
         "curate_long_term_memory",
         "list_chat_files",
         "get_context_budget",
-    ] = Field(description="Operation to inspect or curate Reply Agent v2 memory, storage, or context window budget.")
+    ] = Field(
+        validation_alias=AliasChoices("action", "operation"),
+        description="Operation to inspect or curate Reply Agent v2 memory, storage, or context window budget.",
+    )
     guest_identifier: str = Field(
         default="",
         description="Guest phone number or JID (required for all actions except get_context_budget).",

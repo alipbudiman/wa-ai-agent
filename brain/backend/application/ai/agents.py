@@ -984,6 +984,20 @@ class ChatAgentUseCase:
             "on hold",
             "pending",
             "menunggu konfirmasi",
+            "unsend",
+            "batalin",
+            "batalkan",
+            "kirimkan",
+            "kirim ulang",
+            "kirim pesan",
+            "edit pesan",
+            "ubah pesan",
+            "hapus pesan",
+            "isolasi",
+            "isolation",
+            "instruksi",
+            "additional context",
+            "memo",
         )
         return any(marker in normalized for marker in status_markers)
 
@@ -1285,29 +1299,44 @@ class ChatAgentUseCase:
 
         response_text = self.__content_to_text(getattr(response, "content", ""))
         if self.__looks_like_textual_tool_call(response_text):
+            tools = self.__get_tools(state)
+            coerced = self.__coerce_textual_tool_response_for_tools(response, tools)
+            if getattr(coerced, "tool_calls", None):
+                logger.warning(
+                    "direct_chat emitted textual tool_call for %s; escalating directly to tools (%s).",
+                    sender,
+                    ", ".join(str(c.get("name", "?")) for c in coerced.tool_calls if isinstance(c, dict)),
+                )
+                return {"messages": [coerced]}
+
             logger.warning(
-                "direct_chat produced textual tool-call markup for %s; retrying plain-text response.",
+                "direct_chat produced unparseable textual tool-call markup for %s; escalating to plain-text guard.",
                 sender,
             )
             plain_text_guard = SystemMessage(
                 content=(
                     "Tools are unavailable in this turn. "
-                    "Do not emit tool-call syntax. "
+                    "Do not emit tool-call syntax or XML tags like <tool_call>. "
                     "Reply with one concise user-facing plain-text answer only."
                 )
             )
 
             try:
                 retry_response = self.__llm(reasoning=False).invoke(payload + [plain_text_guard])
-                retry_text = self.__content_to_text(getattr(retry_response, "content", ""))
-                if not self.__looks_like_textual_tool_call(retry_text):
-                    response = retry_response
+                retry_text = minimax_helper.strip_textual_tool_calls(
+                    self.__content_to_text(getattr(retry_response, "content", ""))
+                )
+                if retry_text and not self.__looks_like_textual_tool_call(retry_text):
+                    response = AIMessage(content=retry_text)
                 else:
                     response = AIMessage(
-                        content="I need the tool-enabled path for this request. Please repeat your request."
+                        content="Maaf, permintaan ini butuh akses tools. Silakan kirim ulang perintahnya dengan detail singkat ya."
                     )
             except Exception as retry_err:
                 logger.warning("direct_chat plain-text retry failed for %s: %s", sender, retry_err)
+                response = AIMessage(
+                    content="Maaf, terjadi kendala sementara. Silakan kirim ulang pesanmu ya."
+                )
                 response = AIMessage(
                     content="I could not complete this in no-tool mode. Please repeat your request."
                 )
@@ -1414,7 +1443,8 @@ class ChatAgentUseCase:
             self.agent_code.make_agent_code_tool(sender=sender), # code agent
             self.bg_manager.make_status_tool(sender=sender), # subtask status tracker
             self.websearch_tool.websearch_tool(sender=sender),
-            self.db_access_tool.get_current_pending_message(sender=sender),
+            self.db_access_tool.get_current_pending_message(sender=sender, wa_integration=self.wa_integration_tool),
+            self.db_access_tool.manage_pending_messages(sender=sender, wa_integration=self.wa_integration_tool),
             self.db_access_tool.get_historical_pending_messages(sender=sender),
             self.wa_integration_tool.send_message(sender=sender, hitl=send_hitl),
             self.wa_integration_tool.send_file(sender=sender, hitl=send_hitl),
@@ -1597,8 +1627,8 @@ class ChatAgentUseCase:
             return {"messages": [response]}
     
         # ambil dari cache, kalau belum ada baru build & bind tools
+        tools = self.__get_tools(state)
         if cache_key not in self._llm_cache:
-            tools = self.__get_tools(state)
             self._llm_cache[cache_key] = self.__llm(reasoning=self._reasoning).bind_tools(tools)
         
         llm_with_tools = self._llm_cache[cache_key]
@@ -1610,7 +1640,7 @@ class ChatAgentUseCase:
 
         try:
             response = await llm_with_tools.ainvoke(payload)
-            response = self.__coerce_textual_tool_response(response)
+            response = self.__coerce_textual_tool_response_for_tools(response, tools)
         except Exception as err:
             if err.__class__.__name__ != "ResponseError":
                 raise
@@ -1622,9 +1652,9 @@ class ChatAgentUseCase:
                 err,
             )
 
-            retry_llm = self.__llm(reasoning=self._reasoning).bind_tools(self.__get_tools(state))
+            retry_llm = self.__llm(reasoning=self._reasoning).bind_tools(tools)
             response = await retry_llm.ainvoke(payload)
-            response = self.__coerce_textual_tool_response(response)
+            response = self.__coerce_textual_tool_response_for_tools(response, tools)
 
         return {"messages": [response]}
 
@@ -1857,6 +1887,18 @@ class ChatAgentUseCase:
         builder.add_edge("explain_sensitive_tools", END)
         builder.add_edge("cancel_sensitive_tools", END)
         builder.add_edge("confirm_sensitive_tools", "tools")
+
+        # If direct_chat coerced a textual <tool_call> into structured tool_calls,
+        # route seamlessly into tools/human_feedback instead of leaking markup to the user!
+        builder.add_conditional_edges(
+            "direct_chat",
+            self.__route_after_assistant,
+            {
+                "tools": "tools",
+                "human_feedback": "human_feedback",
+                "end": END,
+            }
+        )
 
         # Before every assistant run, decide whether we should summarize first.
         builder.add_conditional_edges(
@@ -2176,7 +2218,7 @@ class ChatAgentUseCase:
                         if text:
                             text_parts.append(text)
 
-                text = '\n'.join(text_parts).strip()
+                text = minimax_helper.strip_textual_tool_calls(minimax_helper.strip_think('\n'.join(text_parts).strip()))
                 if self.__is_internal_system_log_text(text):
                     continue
                 if self.__looks_like_textual_tool_call(text):
@@ -2185,7 +2227,7 @@ class ChatAgentUseCase:
                     return text
                 continue
 
-            text = str(content).strip()
+            text = minimax_helper.strip_textual_tool_calls(minimax_helper.strip_think(str(content).strip()))
             if self.__is_internal_system_log_text(text):
                 continue
             if self.__looks_like_textual_tool_call(text):

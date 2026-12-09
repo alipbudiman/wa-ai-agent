@@ -972,6 +972,7 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             cleaned,
             flags=re.IGNORECASE | re.DOTALL,
         )
+        cleaned = minimax_helper.strip_textual_tool_calls(minimax_helper.strip_think(cleaned))
         return cleaned.strip()
 
     @staticmethod
@@ -1347,8 +1348,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
                 content_to_text_func=self.__content_to_text,
             )
         response = llm.invoke(messages)
-        if tools and minimax_provider:
-            response = minimax_helper.coerce_textual_tool_response(response, tools, logger=logger, id_prefix="reply-minimax")
+        if tools:
+            response = minimax_helper.coerce_textual_tool_response(response, tools, logger=logger, id_prefix="reply-textual")
         return {"messages": [response]}
 
     def __catalog_follow_up(self, state: State):

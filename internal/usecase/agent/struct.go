@@ -5,6 +5,7 @@ import (
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types/events"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 const (
@@ -138,6 +139,20 @@ type AgentOnHoldFile struct {
 	PendingNumber  string `bson:"pending_number"`
 	PendingFile    string `bson:"pending_file"`
 	PendingCaption string `bson:"pending_caption"`
+}
+
+// AgentPendingItem represents one queued on-hold message or file in the multi-item pending queue.
+type AgentPendingItem struct {
+	ID             bson.ObjectID `bson:"_id,omitempty"`
+	PendingID      string        `bson:"pending_id,omitempty"`
+	User           string        `bson:"user"`
+	Parameter      string        `bson:"parameter"`
+	PendingNumber  string        `bson:"pending_number"`
+	RecipientName  string        `bson:"recipient_name,omitempty"`
+	Message        string        `bson:"pending_message,omitempty"`
+	PendingFile    string        `bson:"pending_file,omitempty"`
+	PendingCaption string        `bson:"pending_caption,omitempty"`
+	CreatedAt      string        `bson:"created_at,omitempty"`
 }
 
 type ContactVCardInfo struct {

@@ -1,13 +1,17 @@
 from PIL import ImageFile
-from typing import Optional
+from typing import Literal, Optional
+import json
 import logging
+import os
 import re
 import time
-from datetime import datetime
+import uuid
+from datetime import datetime, timezone
 from typing import Any, List
 
 from backend.infrastructure.database.database import MongoDB, RedisDB
 from langchain_core.tools import StructuredTool
+from pydantic import AliasChoices, BaseModel, Field
 
 from backend.application.ai.tools.models import AdminData, AdminDataOutput, InputHistory, LogSystemEntry
 from backend.application.ai.tools.time import TimeTool
@@ -43,62 +47,469 @@ class DBAcess:
         }
 
         
-    def db_get_current_pending_message(self, sender: str) -> str:
-        """
-        Read the current on-hold message for one sender from temporary storage.
+    @staticmethod
+    def _pending_user_candidates(sender: str) -> list[str]:
+        raw = str(sender or "").strip()
+        if not raw:
+            return []
+        out: list[str] = []
+        seen: set[str] = set()
 
-        Returns:
-        - Non-empty string: there is an on-hold message that has NOT been sent yet.
-        - Empty string: no current on-hold message exists for this sender.
+        def _add(val: str) -> None:
+            v = str(val or "").strip()
+            if v and v not in seen:
+                seen.add(v)
+                out.append(v)
 
-        This function is read-only and does not send messages.
-        """
+        _add(raw)
+        if "@" in raw:
+            left, server = raw.split("@", 1)
+            base_left = left.split(":", 1)[0]
+            _add(f"{base_left}@{server}")
+            if server != "g.us":
+                _add(base_left)
+                _add(f"{base_left}@s.whatsapp.net")
+        else:
+            digits = re.sub(r"\D+", "", raw)
+            if digits:
+                _add(digits)
+                _add(f"{digits}@s.whatsapp.net")
+        return out
+
+    def _pending_query_filter(self, sender: str, parameter: str | None = None) -> dict[str, Any]:
+        candidates = self._pending_user_candidates(sender)
+        filt: dict[str, Any] = {}
+        if len(candidates) == 1:
+            filt["user"] = candidates[0]
+        elif len(candidates) > 1:
+            filt["user"] = {"$in": candidates}
+        else:
+            filt["user"] = sender
+        if parameter:
+            filt["parameter"] = parameter
+        else:
+            filt["parameter"] = {"$in": ["send_message", "send_file"]}
+        return filt
+
+    def db_list_pending_messages(
+        self,
+        sender: str,
+        *,
+        parameter: str | None = None,
+        wa_integration: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """List ALL active on-hold messages/files for sender in chronological order with mandatory recipient info."""
         collection = self.db.get_collection(self.tmp_msg_collection)
-        results = collection.find_one({
+        cursor = collection.find(self._pending_query_filter(sender, parameter))
+        docs = list(cursor) if cursor is not None else []
+        docs.sort(key=lambda d: (str(d.get("created_at") or ""), str(d.get("_id") or "")))
+
+        items: list[dict[str, Any]] = []
+        for idx, doc in enumerate(docs, start=1):
+            raw_oid = doc.get("_id")
+            pending_id = str(doc.get("pending_id") or (str(raw_oid) if raw_oid is not None else f"pm_{idx}")).strip()
+            number = str(doc.get("pending_number") or "").strip()
+            recipient_name = str(doc.get("recipient_name") or "").strip()
+            if (not recipient_name or recipient_name == number) and wa_integration is not None and number:
+                try:
+                    resolved_name = wa_integration._resolve_recipient_display_name(number)
+                    if resolved_name:
+                        recipient_name = resolved_name
+                except Exception:
+                    pass
+            if not recipient_name:
+                recipient_name = number or "unknown"
+
+            param = str(doc.get("parameter") or "send_message").strip()
+            items.append({
+                "index": idx,
+                "pending_id": pending_id,
+                "_raw_id": raw_oid,
+                "user": str(doc.get("user") or sender),
+                "type": "file" if param == "send_file" else "message",
+                "parameter": param,
+                "recipient_number": number,
+                "recipient_name": recipient_name,
+                "message": str(doc.get("pending_message") or ""),
+                "file_path": str(doc.get("pending_file") or ""),
+                "caption": str(doc.get("pending_caption") or ""),
+                "created_at": str(doc.get("created_at") or ""),
+            })
+        return items
+
+    @staticmethod
+    def _public_pending_item(item: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in item.items() if k != "_raw_id"}
+
+    @staticmethod
+    def _select_pending_by_ref(items: list[dict[str, Any]], ref: str) -> tuple[list[dict[str, Any]], str]:
+        if not items:
+            return [], "Tidak ada pesan pending saat ini."
+        clean = str(ref or "").strip()
+        if not clean:
+            if len(items) == 1:
+                return [items[0]], ""
+            return [], f"Ada {len(items)} pesan pending. Sebutkan nomor urut (1..{len(items)}), pending_id, atau 'all'."
+        low = clean.lower()
+        if low in {"all", "semua", "*"}:
+            return list(items), ""
+        num_str = low.lstrip("#").strip()
+        if num_str.isdigit():
+            idx = int(num_str)
+            if 1 <= idx <= len(items):
+                return [items[idx - 1]], ""
+            return [], f"Pending message #{idx} tidak ditemukan (total pending saat ini: {len(items)})."
+        for item in items:
+            if item["pending_id"].lower() == low or str(item.get("_raw_id") or "").lower() == low:
+                return [item], ""
+        return [], f"Pending message dengan referensi '{clean}' tidak ditemukan."
+
+    def _delete_pending_doc(self, item: dict[str, Any]) -> bool:
+        collection = self.db.get_collection(self.tmp_msg_collection)
+        if item.get("_raw_id") is not None:
+            res = collection.delete_one({"_id": item["_raw_id"]})
+        elif item.get("pending_id"):
+            res = collection.delete_one({"pending_id": item["pending_id"]})
+        else:
+            res = collection.delete_one({
+                "user": item.get("user"),
+                "parameter": item.get("parameter"),
+                "pending_number": item.get("recipient_number"),
+            })
+        return bool(getattr(res, "deleted_count", 0) > 0)
+
+    def db_create_pending_message(
+        self,
+        *,
+        sender: str,
+        recipient: str,
+        message: str = "",
+        file_path: str = "",
+        caption: str = "",
+        wa_integration: Any | None = None,
+    ) -> dict[str, Any]:
+        collection = self.db.get_collection(self.tmp_msg_collection)
+        clean_recipient = str(recipient or "").strip()
+        if not clean_recipient:
+            raise ValueError("recipient wajib diisi.")
+        is_file = bool(str(file_path or "").strip())
+        if not is_file and not str(message or "").strip():
+            raise ValueError("message atau file_path wajib diisi.")
+        recipient_name = clean_recipient
+        if wa_integration is not None:
+            try:
+                recipient_name = wa_integration._resolve_recipient_display_name(clean_recipient) or clean_recipient
+            except Exception:
+                pass
+        pending_id = f"pm_{uuid.uuid4().hex[:8]}"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        doc: dict[str, Any] = {
+            "pending_id": pending_id,
             "user": sender,
-        })
-        
-        if results:
-            return str(results)
-        else: return ""
-    
-    def get_current_pending_message(self, sender: str) -> StructuredTool:
+            "parameter": "send_file" if is_file else "send_message",
+            "pending_number": clean_recipient,
+            "recipient_name": recipient_name,
+            "created_at": now_iso,
+        }
+        if is_file:
+            doc["pending_file"] = str(file_path).strip()
+            doc["pending_caption"] = str(caption or "").strip()
+        else:
+            doc["pending_message"] = str(message).strip()
+        collection.insert_one(doc)
+        all_items = self.db_list_pending_messages(sender, wa_integration=wa_integration)
+        for it in all_items:
+            if it["pending_id"] == pending_id:
+                return self._public_pending_item(it)
+        return {
+            "index": len(all_items) or 1,
+            "pending_id": pending_id,
+            "type": "file" if is_file else "message",
+            "recipient_number": clean_recipient,
+            "recipient_name": recipient_name,
+            "message": str(message or "").strip(),
+            "file_path": str(file_path or "").strip(),
+            "caption": str(caption or "").strip(),
+            "created_at": now_iso,
+        }
+
+    def db_update_pending_message(
+        self,
+        *,
+        sender: str,
+        ref: str,
+        recipient: str = "",
+        message: str = "",
+        caption: str = "",
+        wa_integration: Any | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        items = self.db_list_pending_messages(sender, wa_integration=wa_integration)
+        selected, err = self._select_pending_by_ref(items, ref)
+        if err:
+            return None, err
+        if len(selected) != 1:
+            return None, "Update hanya bisa dilakukan ke 1 pending message spesifik (misal ref='1')."
+        target = selected[0]
+        updates: dict[str, Any] = {}
+        if str(recipient or "").strip():
+            new_rec = str(recipient).strip()
+            updates["pending_number"] = new_rec
+            new_name = new_rec
+            if wa_integration is not None:
+                try:
+                    new_name = wa_integration._resolve_recipient_display_name(new_rec) or new_rec
+                except Exception:
+                    pass
+            updates["recipient_name"] = new_name
+        if target["parameter"] == "send_file":
+            if str(caption or "").strip():
+                updates["pending_caption"] = str(caption).strip()
+            elif str(message or "").strip():
+                updates["pending_caption"] = str(message).strip()
+        else:
+            if str(message or "").strip():
+                updates["pending_message"] = str(message).strip()
+        if not updates:
+            return None, "Tidak ada field yang diubah (isi message, caption, atau recipient)."
+
+        collection = self.db.get_collection(self.tmp_msg_collection)
+        if target.get("_raw_id") is not None:
+            collection.update_one({"_id": target["_raw_id"]}, {"$set": updates})
+        else:
+            collection.update_one({"pending_id": target["pending_id"]}, {"$set": updates})
+
+        refreshed = self.db_list_pending_messages(sender, wa_integration=wa_integration)
+        for it in refreshed:
+            if it["pending_id"] == target["pending_id"]:
+                return self._public_pending_item(it), ""
+        return self._public_pending_item({**target, **updates}), ""
+
+    def db_get_current_pending_message(self, sender: str) -> str:
+        """Read all current on-hold messages/files for one sender from temporary storage."""
+        items = self.db_list_pending_messages(sender)
+        if not items:
+            return ""
+        return json.dumps([self._public_pending_item(it) for it in items], ensure_ascii=False)
+
+    def get_current_pending_message(self, sender: str, wa_integration: Any | None = None) -> StructuredTool:
         """
-        Build an AI-facing tool to check whether an on-hold message still exists.
-
-        Agent usage:
-        - Call this tool when the user asks delivery status (sent vs still pending).
-        - Call this tool before claiming a pending message has been sent.
-
-        Output contract:
-        - The tool ALWAYS returns a non-empty status text.
-        - `ON_HOLD_EXISTS` means a pending message is still in database.
-        - `NO_ON_HOLD_MESSAGE` means there is no active pending message in database.
+        Build an AI-facing tool to check ALL active on-hold messages/files with mandatory recipient info.
         """
         def _get() -> str:
-            pending_message = self.db_get_current_pending_message(sender)
-            if pending_message:
-                return (
-                    "PENDING_STATUS: ON_HOLD_EXISTS\n"
-                    "has_on_hold_message: true\n"
-                    f"pending_message: {pending_message}"
-                )
+            items = self.db_list_pending_messages(sender, wa_integration=wa_integration)
+            if items:
+                public_items = [self._public_pending_item(it) for it in items]
+                lines = [
+                    "PENDING_STATUS: ON_HOLD_EXISTS",
+                    "has_on_hold_message: true",
+                    f"total_pending: {len(public_items)}",
+                    "IMPORTANT: Wajib tampilkan informasi PENERIMA (recipient_name & recipient_number) untuk setiap pesan pending!",
+                    f"pending_messages: {json.dumps(public_items, ensure_ascii=False)}",
+                ]
+                return "\n".join(lines)
 
             return (
                 "PENDING_STATUS: NO_ON_HOLD_MESSAGE\n"
                 "has_on_hold_message: false\n"
-                "pending_message:"
+                "total_pending: 0\n"
+                "pending_messages: []"
             )
-        
+
         return StructuredTool.from_function(
             func=_get,
             name="get_current_pending_message",
             description=(
-                "Check whether the current sender still has an on-hold message in database. "
-                "Use this for pending/sent status verification. "
-                "Interpret output strictly: PENDING_STATUS=ON_HOLD_EXISTS means not sent yet; "
-                "PENDING_STATUS=NO_ON_HOLD_MESSAGE means no active on-hold message exists."
-            ) 
+                "List ALL active on-hold/pending messages & files for the current sender, numbered 1..N, "
+                "always including recipient_name and recipient_number. "
+                "Use this for pending/sent status verification before answering. "
+                "Interpret output strictly: PENDING_STATUS=ON_HOLD_EXISTS means still queued; "
+                "PENDING_STATUS=NO_ON_HOLD_MESSAGE means queue is empty."
+            ),
+        )
+
+    def manage_pending_messages(self, sender: str, wa_integration: Any) -> StructuredTool:
+        """Full CRUD + Send tool for multi-item pending messages queue."""
+
+        class _ManagePendingInput(BaseModel):
+            action: Literal["list", "get", "create", "update", "delete", "send"] = Field(
+                validation_alias=AliasChoices("action", "operation"),
+                description=(
+                    "Operation on the multi-item pending message queue: "
+                    "'list' (show all with index & recipient info), 'get' (inspect 1 item), "
+                    "'create' (add new pending without overwriting existing ones), "
+                    "'update' (edit message/caption/recipient of item #ref in-place), "
+                    "'delete' (cancel item #ref or 'all'), "
+                    "'send' (actually send item #ref or 'all' when user explicitly instructs, e.g. 'pending message 1 kirim')."
+                ),
+            )
+            ref: str = Field(
+                default="",
+                description="1-based index ('1', '2'), pending_id ('pm_...'), or 'all' (required for get/update/delete/send when >1 pending).",
+            )
+            recipient: str = Field(
+                default="",
+                description="Recipient phone number or JID (required for create, optional for update).",
+            )
+            message: str = Field(
+                default="",
+                description="Text message content (for create or update).",
+            )
+            file_path: str = Field(
+                default="",
+                description="Optional playground file path when creating a pending file.",
+            )
+            caption: str = Field(
+                default="",
+                description="Optional caption when creating or updating a pending file.",
+            )
+
+        def _run(
+            action: Literal["list", "get", "create", "update", "delete", "send"],
+            ref: str = "",
+            recipient: str = "",
+            message: str = "",
+            file_path: str = "",
+            caption: str = "",
+        ) -> str:
+            try:
+                if action == "list":
+                    items = [self._public_pending_item(it) for it in self.db_list_pending_messages(sender, wa_integration=wa_integration)]
+                    return json.dumps({
+                        "ok": True,
+                        "action": "list",
+                        "pending_status": "ON_HOLD_EXISTS" if items else "NO_ON_HOLD_MESSAGE",
+                        "total_pending": len(items),
+                        "items": items,
+                        "display_rule": "Wajib sebutkan nomor urut (#index), nama & nomor penerima (recipient_name + recipient_number), dan isi pesan saat menampilkan ke user.",
+                    }, ensure_ascii=False)
+
+                if action == "get":
+                    items = self.db_list_pending_messages(sender, wa_integration=wa_integration)
+                    selected, err = self._select_pending_by_ref(items, ref)
+                    if err:
+                        return json.dumps({"ok": False, "error": err, "items": [self._public_pending_item(i) for i in items]}, ensure_ascii=False)
+                    return json.dumps({
+                        "ok": True,
+                        "action": "get",
+                        "items": [self._public_pending_item(i) for i in selected],
+                    }, ensure_ascii=False)
+
+                if action == "create":
+                    created = self.db_create_pending_message(
+                        sender=sender,
+                        recipient=recipient,
+                        message=message,
+                        file_path=file_path,
+                        caption=caption,
+                        wa_integration=wa_integration,
+                    )
+                    return json.dumps({
+                        "ok": True,
+                        "action": "create",
+                        "item": created,
+                        "note": "Ditambahkan ke antrean pending tanpa menimpa pesan pending lain. Wajib tampilkan nomor urut dan informasi penerima ke user.",
+                    }, ensure_ascii=False)
+
+                if action == "update":
+                    updated, err = self.db_update_pending_message(
+                        sender=sender,
+                        ref=ref,
+                        recipient=recipient,
+                        message=message,
+                        caption=caption,
+                        wa_integration=wa_integration,
+                    )
+                    if err:
+                        return json.dumps({"ok": False, "error": err}, ensure_ascii=False)
+                    return json.dumps({
+                        "ok": True,
+                        "action": "update",
+                        "item": updated,
+                    }, ensure_ascii=False)
+
+                if action == "delete":
+                    items = self.db_list_pending_messages(sender, wa_integration=wa_integration)
+                    selected, err = self._select_pending_by_ref(items, ref)
+                    if err:
+                        return json.dumps({"ok": False, "error": err, "items": [self._public_pending_item(i) for i in items]}, ensure_ascii=False)
+                    deleted = []
+                    for it in selected:
+                        if it["parameter"] == "send_file" and it.get("file_path"):
+                            try:
+                                if os.path.exists(it["file_path"]):
+                                    os.remove(it["file_path"])
+                            except Exception:
+                                pass
+                        if self._delete_pending_doc(it):
+                            deleted.append(self._public_pending_item(it))
+                    remaining = [self._public_pending_item(i) for i in self.db_list_pending_messages(sender, wa_integration=wa_integration)]
+                    return json.dumps({
+                        "ok": True,
+                        "action": "delete",
+                        "deleted": deleted,
+                        "remaining_count": len(remaining),
+                    }, ensure_ascii=False)
+
+                if action == "send":
+                    items = self.db_list_pending_messages(sender, wa_integration=wa_integration)
+                    selected, err = self._select_pending_by_ref(items, ref)
+                    if err:
+                        return json.dumps({"ok": False, "error": err, "items": [self._public_pending_item(i) for i in items]}, ensure_ascii=False)
+                    sent_results = []
+                    failed_results = []
+                    for it in selected:
+                        if it["parameter"] == "send_file":
+                            res = wa_integration.request_send_file(
+                                it["recipient_number"],
+                                it["file_path"],
+                                it.get("caption") or "",
+                                sender=sender,
+                                hitl=False,
+                            )
+                        else:
+                            res = wa_integration.request_send_message(
+                                it["recipient_number"],
+                                it["message"],
+                                sender=sender,
+                                hitl=False,
+                            )
+                        if getattr(res, "success", False):
+                            self._delete_pending_doc(it)
+                            sent_results.append({
+                                **self._public_pending_item(it),
+                                "delivery_status": "sent",
+                            })
+                        else:
+                            failed_results.append({
+                                **self._public_pending_item(it),
+                                "delivery_status": "failed",
+                                "error": getattr(res, "message", "unknown error"),
+                            })
+                    remaining = [self._public_pending_item(i) for i in self.db_list_pending_messages(sender, wa_integration=wa_integration)]
+                    return json.dumps({
+                        "ok": len(failed_results) == 0 and len(sent_results) > 0,
+                        "action": "send",
+                        "sent": sent_results,
+                        "failed": failed_results,
+                        "remaining_count": len(remaining),
+                        "display_rule": "Wajib konfirmasi pengiriman dengan menyebutkan nama & nomor penerima (recipient_name + recipient_number).",
+                    }, ensure_ascii=False)
+
+                return json.dumps({"ok": False, "error": f"Unknown action: {action}"}, ensure_ascii=False)
+            except Exception as exc:
+                logger.exception("manage_pending_messages failed: %s", exc)
+                return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+
+        return StructuredTool.from_function(
+            func=_run,
+            name="manage_pending_messages",
+            description=(
+                "Manage the sender's multi-item pending/on-hold WhatsApp messages queue (CRUD + Send). "
+                "Supports: list (all queued messages/files with index & recipient), get, create, update (edit text/recipient in-place), "
+                "delete (cancel #ref or 'all'), and send (send pending #ref or 'all' when user explicitly commands e.g. 'pending message 1 kirim'). "
+                "ALWAYS display recipient_name and recipient_number when reporting pending messages to the user."
+            ),
+            args_schema=_ManagePendingInput,
         )
         
     # TODO: GUI - implement in GUI for see historical log system

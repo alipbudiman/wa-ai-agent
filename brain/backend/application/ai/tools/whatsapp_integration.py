@@ -1,6 +1,8 @@
+from datetime import datetime, timezone
 from pprint import pprint
 import random
 import time
+import uuid
 
 from backend.application.ai.tools.models import SendFileInput
 import logging
@@ -91,6 +93,24 @@ class WhatsAppIntegration:
     def _is_group_jid(self, identifier: str) -> bool:
         return (identifier or "").strip().lower().endswith("@g.us")
 
+    def _resolve_recipient_display_name(self, number: str) -> str:
+        clean = str(number or "").strip()
+        if not clean:
+            return ""
+        try:
+            info = self.request_user_detail(clean)
+            if info and getattr(info, "success", False) and getattr(info, "data", None):
+                data = info.data
+                full_name = str(getattr(data, "full_name", "") or "").strip()
+                push_name = str(getattr(data, "push_name", "") or "").strip()
+                if full_name:
+                    return full_name
+                if push_name:
+                    return push_name
+        except Exception:
+            pass
+        return clean
+
     def request_send_message(
         self,
         number: str,
@@ -166,17 +186,34 @@ class WhatsAppIntegration:
         try:
             if should_hold:
                 collection = self.db.get_collection(self.tmp_msg_collection)
-                result = collection.find_one({"user": sender, "parameter": "send_message"})
-                if result is None:
-                    collection.insert_one({"user": sender, "parameter": "send_message", "pending_number": number, "pending_message": message})
-                else:
-                    collection.update_one({"user": sender, "parameter": "send_message"}, {"$set": {"pending_number": number, "pending_message": message}})
+                recipient_name = self._resolve_recipient_display_name(number)
+                pending_id = f"pm_{uuid.uuid4().hex[:8]}"
+                now_iso = datetime.now(timezone.utc).isoformat()
+                collection.insert_one({
+                    "pending_id": pending_id,
+                    "user": sender,
+                    "parameter": "send_message",
+                    "pending_number": number,
+                    "recipient_name": recipient_name,
+                    "pending_message": message,
+                    "created_at": now_iso,
+                })
+                total_pending = collection.count_documents({
+                    "user": sender,
+                    "parameter": {"$in": ["send_message", "send_file"]},
+                })
+                slot_num = max(1, int(total_pending))
+                recipient_label = (
+                    f"*{recipient_name}* ({number})"
+                    if recipient_name and recipient_name != number
+                    else f"*{number}*"
+                )
 
-                # Notify the original sender that one outbound message is pending confirmation.
+                # Notify the original sender with slot index + mandatory recipient info.
                 if sender:
-                    build_msg = "💬 [1] one message on-hold, waiting for confirmation"
-                    build_msg += f"\nsend to {number}"
-                    build_msg += "\ntype `/send` to confirm sending or `/unsend` to cancel"
+                    build_msg = f"💬 [#{slot_num}] Pesan on-hold, menunggu konfirmasi (ID: `{pending_id}`)"
+                    build_msg += f"\nPenerima: {recipient_label}"
+                    build_msg += f"\nKetik `/send {slot_num}` (atau bilang _\"pending message {slot_num} kirim\"_) untuk kirim, `/unsend {slot_num}` untuk batal."
                     build_msg += "\n*Message Preview:*```\n" + message + "\n```"
                     notification_result = self.request_send_message(
                         sender,
@@ -193,10 +230,15 @@ class WhatsAppIntegration:
                 return SendMessageResponse(
                     success=False,
                     message=(
-                        "message is on-hold and has NOT been sent yet. "
-                        f"Pending confirmation for recipient: {number}."
+                        f"message [#{slot_num}] (id={pending_id}) is on-hold and has NOT been sent yet. "
+                        f"Pending confirmation for recipient: {recipient_name or number} ({number})."
                     ),
-                    data=None,
+                    data={
+                        "pending_id": pending_id,
+                        "index": slot_num,
+                        "recipient_number": number,
+                        "recipient_name": recipient_name or number,
+                    },
                     status="on_hold",
                     on_hold=True,
                 )
@@ -453,18 +495,38 @@ class WhatsAppIntegration:
         try:
             if should_hold:
                 collection = self.db.get_collection(self.tmp_msg_collection)
-                result = collection.find_one({"user": sender, "parameter": "send_file"})
-                if result is None:
-                    collection.insert_one({"user": sender, "parameter": "send_file", "pending_number": number, "pending_file": file_path, "pending_caption": caption})
-                else:
-                    collection.update_one({"user": sender, "parameter": "send_file"}, {"$set": {"pending_number": number, "pending_file": file_path, "pending_caption": caption}})
+                recipient_name = self._resolve_recipient_display_name(number)
+                pending_id = f"pm_{uuid.uuid4().hex[:8]}"
+                now_iso = datetime.now(timezone.utc).isoformat()
+                collection.insert_one({
+                    "pending_id": pending_id,
+                    "user": sender,
+                    "parameter": "send_file",
+                    "pending_number": number,
+                    "recipient_name": recipient_name,
+                    "pending_file": file_path,
+                    "pending_caption": caption,
+                    "created_at": now_iso,
+                })
+                total_pending = collection.count_documents({
+                    "user": sender,
+                    "parameter": {"$in": ["send_message", "send_file"]},
+                })
+                slot_num = max(1, int(total_pending))
+                recipient_label = (
+                    f"*{recipient_name}* ({number})"
+                    if recipient_name and recipient_name != number
+                    else f"*{number}*"
+                )
 
-                # Notify the original sender that one outbound message is pending confirmation.
+                # Notify the original sender with slot index + mandatory recipient info.
                 if sender:
-                    build_msg = "💬 [1] one file on-hold, waiting for confirmation"
-                    build_msg += f"\nsend to {number}"
-                    build_msg += "\ntype `/file-send` to confirm sending or `/file-unsend` to cancel"
+                    build_msg = f"📎 [#{slot_num}] File on-hold, menunggu konfirmasi (ID: `{pending_id}`)"
+                    build_msg += f"\nPenerima: {recipient_label}"
+                    build_msg += f"\nKetik `/send {slot_num}` atau `/file-send` untuk kirim, `/unsend {slot_num}` untuk batal."
                     build_msg += "\n*File Path:*```\n" + file_path + "\n```"
+                    if caption:
+                        build_msg += f"\n*Caption:* {caption}"
                     notification_result = self.request_send_message(
                         sender,
                         build_msg,
@@ -480,10 +542,15 @@ class WhatsAppIntegration:
                 return SendMessageResponse(
                     success=False,
                     message=(
-                        "message is on-hold and has NOT been sent yet. "
-                        f"Pending confirmation for recipient: {number}."
+                        f"file [#{slot_num}] (id={pending_id}) is on-hold and has NOT been sent yet. "
+                        f"Pending confirmation for recipient: {recipient_name or number} ({number})."
                     ),
-                    data=None,
+                    data={
+                        "pending_id": pending_id,
+                        "index": slot_num,
+                        "recipient_number": number,
+                        "recipient_name": recipient_name or number,
+                    },
                     status="on_hold",
                     on_hold=True,
                 )

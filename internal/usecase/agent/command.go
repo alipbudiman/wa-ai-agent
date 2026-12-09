@@ -8,12 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	cfg_struct "github.com/alipbudiman/wa-ai-agent.git/internal/config/struct"
 	ports "github.com/alipbudiman/wa-ai-agent.git/internal/domain"
 	ai_providers_api "github.com/alipbudiman/wa-ai-agent.git/internal/infrastructure/ai/api"
-	"github.com/alipbudiman/wa-ai-agent.git/internal/infrastructure/databases"
 	"github.com/alipbudiman/wa-ai-agent.git/pkg"
 	"github.com/alipbudiman/wa-ai-agent.git/skilldev"
 	"github.com/sashabaranov/go-openai"
@@ -719,696 +717,250 @@ func (h *Agents) requesterThreadChatJID(args CommandArgs, resolvedSender types.J
 }
 
 func (h *Agents) GetPendingMessage(args CommandArgs) {
-	var pending_msg AgentOnHoldMessage
-	filter := h.pendingLookupFilter(args, "send_message")
-	err := databases.MongoManager.FindOne(
-		h.config.Databases.MongoDB.DBAlias,
-		h.config.Databases.MongoDB.DBName,
-		h.pendingCollectionName(),
-		filter,
-		&pending_msg,
-	)
+	items, err := h.listPendingItems(args, "")
 	if err != nil {
-		if err == databases.ErrDocumentNotFound {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("No pending messages found."),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Error retrieving pending message: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
+		if sendErr := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("Error retrieving pending messages: %v", err)),
+		}); sendErr != nil {
+			log.Printf("failed to send reply message: %v", sendErr)
 		}
 		return
 	}
-	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-		Conversation: proto.String(fmt.Sprintf("Pending message to send to %s:\n\n```\n%s```", pending_msg.PendingNumber, pending_msg.Message)),
-	}); err != nil {
-		log.Printf("failed to send reply message: %v", err)
+	if len(items) == 0 {
+		if sendErr := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String("No pending messages found."),
+		}); sendErr != nil {
+			log.Printf("failed to send reply message: %v", sendErr)
+		}
+		return
+	}
+	if sendErr := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+		Conversation: proto.String(formatPendingListMessage(items, "")),
+	}); sendErr != nil {
+		log.Printf("failed to send reply message: %v", sendErr)
 	}
 }
 
 func (h *Agents) SendPendingMessageFromAgent(args CommandArgs) {
-	proc, err := h.throwToAgent(args, RegisteredCommands().SendPendingMessage.Command)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Failed to process command: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
-		return
-	}
-	if proc {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("Processing your request to send message..."),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
-		return
-	}
-	var pending_msg AgentOnHoldMessage
-	filter := h.pendingLookupFilter(args, "send_message")
-	err = databases.MongoManager.FindOne(
-		h.config.Databases.MongoDB.DBAlias,
-		h.config.Databases.MongoDB.DBName,
-		h.pendingCollectionName(),
-		filter,
-		&pending_msg,
-	)
-
-	if err != nil {
-		if err == databases.ErrDocumentNotFound {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("No pending messages found."),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
+	rawArg := strings.TrimSpace(strings.TrimPrefix(args.Text, RegisteredCommands().SendPendingMessage.Command))
+	kind, _, _ := parsePendingRefArg(rawArg)
+	if kind == "other" {
+		proc, err := h.throwToAgent(args, RegisteredCommands().SendPendingMessage.Command)
+		if err != nil {
+			_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to process command: %v", err)),
+			})
 			return
 		}
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Error retrieving pending message: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
-		return
-	}
-	new_jid, err := h.waclient.ParseJID(pending_msg.PendingNumber)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Invalid pending number format: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
-		return
-	}
-	err = h.waclient.SendText(context.Background(), new_jid.String(), &waE2E.Message{
-		Conversation: proto.String(pending_msg.Message),
-	})
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Failed to send pending message: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
-		return
-	}
-
-	// Clear the pending message after sending
-	delete_filter := h.pendingLookupFilter(args, "send_message")
-	if pending_msg.User != "" {
-		delete_filter = bson.M{"user": pending_msg.User, "parameter": "send_message"}
-	}
-	results, err := databases.MongoManager.DeleteOne(
-		h.config.Databases.MongoDB.DBAlias,
-		h.config.Databases.MongoDB.DBName,
-		h.pendingCollectionName(),
-		delete_filter,
-	)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Failed to clear pending message: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
-		return
-	}
-
-	if results.DeletedCount == 0 {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("Pending message sent but failed to clear from database."),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
-		return
-	}
-
-	name := pending_msg.PendingNumber
-
-	contact_info, err := h.waclient.GetContact(context.Background(), pending_msg.PendingNumber)
-	if err != nil {
-		log.Printf("error getting contact info for pending number %s: %v", pending_msg.PendingNumber, err)
-	}
-
-	name = contact_info.PushName
-	if contact_info.FullName != "" {
-		name = contact_info.FullName
-	}
-
-	err = h.manager.StoreInboxMessage(ports.InboxMessage{
-		JID:        new_jid,
-		MsgID:      pkg.GenerateUID(),
-		FullName:   contact_info.FullName,
-		PushName:   contact_info.PushName,
-		Number:     pending_msg.PendingNumber,
-		Message:    pending_msg.Message,
-		FromMe:     true,
-		ReceivedAt: time.Now().Unix(),
-		Read:       false,
-	})
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(err.Error()),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
-	}
-
-	senderHistoryMessage := fmt.Sprintf(
-		"SYSTEM EVENT: The pending WhatsApp message to %s (%s) has been confirmed with /send and sent successfully.\nSent message:\n%s",
-		name,
-		pending_msg.PendingNumber,
-		pending_msg.Message,
-	)
-
-	resolvedSender := h.resolveSender(args.Evt)
-	// Keep peer-to-peer link between authorized requester and receiver so replies
-	// are proactively routed back even when auto-reply-config is OFF.
-	h.registerPeerRelayOutbound(
-		h.requesterThreadChatJID(args, resolvedSender),
-		resolvedSender.ToNonAD().String(),
-		args.Evt.Info.PushName,
-		new_jid.ToNonAD().String(),
-		name,
-		pending_msg.Message,
-		"",
-	)
-	// Inject the actual natural outbound message (not a robotic SYSTEM EVENT wrapper)
-	// so when the recipient replies, Reply Agent continues the conversation seamlessly.
-	recipientHistoryMessage := strings.TrimSpace(pending_msg.Message)
-	if recipientHistoryMessage == "" {
-		recipientHistoryMessage = fmt.Sprintf("[Sent message to %s]", pending_msg.PendingNumber)
-	}
-
-	senderReplyStatus, err := h.recordAgentHistory(
-		context.Background(),
-		resolvedSender,
-		h.isFromGroup(args.Evt),
-		senderHistoryMessage,
-	)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Message was sent, but failed to notify sender agent history: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-			return
-		}
-		return
-	}
-
-	recipientReplyStatus, err := h.recordAgentHistory(
-		context.Background(),
-		new_jid,
-		recipientThreadGroupID(new_jid),
-		recipientHistoryMessage,
-	)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Message was sent, but failed to notify recipient agent history: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-			return
-		}
-		return
-	}
-
-	if senderReplyStatus == ai_providers_api.SUCCESS && recipientReplyStatus == ai_providers_api.SUCCESS {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("⚙️ Message has been sent by the agent"),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-			return
-		}
-	} else {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("Message was sent, but failed to update all agent histories."),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
+		if proc {
+			_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Processing your request to send message..."),
+			})
 			return
 		}
 	}
 
+	items, err := h.listPendingItems(args, "")
+	if err != nil {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("Error retrieving pending messages: %v", err)),
+		})
+		return
+	}
+	selected, selectedIndexes, needChoice, errMsg := selectPendingItems(items, rawArg)
+	if errMsg != "" {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(errMsg),
+		})
+		return
+	}
+	if needChoice {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(formatPendingListMessage(items, fmt.Sprintf("⚠️ Ada %d pesan pending. Pilih nomor yang mau dikirim:", len(items)))),
+		})
+		return
+	}
+
+	var summaryLines []string
+	for i, item := range selected {
+		recipientLabel, sendErr := h.deliverPendingItemFast(args, item)
+		if sendErr != nil {
+			summaryLines = append(summaryLines, fmt.Sprintf("❌ [%d] Gagal kirim ke %s: %v", selectedIndexes[i], formatRecipientLabel(item.RecipientName, item.PendingNumber), sendErr))
+			continue
+		}
+		if item.Parameter == "send_file" {
+			summaryLines = append(summaryLines, fmt.Sprintf("✅ [%d] File terkirim ke %s (`%s`)", selectedIndexes[i], recipientLabel, item.PendingFile))
+		} else {
+			summaryLines = append(summaryLines, fmt.Sprintf("✅ [%d] Pesan terkirim ke %s", selectedIndexes[i], recipientLabel))
+		}
+	}
+
+	remaining, _ := h.listPendingItems(args, "")
+	replyText := strings.Join(summaryLines, "\n")
+	if len(remaining) > 0 {
+		replyText += fmt.Sprintf("\n\n📋 Sisa %d pesan pending (`/message-pending` untuk lihat daftar).", len(remaining))
+	}
+	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+		Conversation: proto.String(replyText),
+	}); err != nil {
+		log.Printf("failed to send reply message: %v", err)
+	}
 }
 
 func (h *Agents) UnsendPendingMessageFromAgent(args CommandArgs) {
-	var pending_msg AgentOnHoldMessage
-	filter := h.pendingLookupFilter(args, "send_message")
-	err := databases.MongoManager.FindOne(
-		h.config.Databases.MongoDB.DBAlias,
-		h.config.Databases.MongoDB.DBName,
-		h.pendingCollectionName(),
-		filter,
-		&pending_msg,
-	)
-
+	rawArg := strings.TrimSpace(strings.TrimPrefix(args.Text, RegisteredCommands().UnsendPendingMessage.Command))
+	items, err := h.listPendingItems(args, "")
 	if err != nil {
-		if err == databases.ErrDocumentNotFound {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("No pending messages found."),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Error retrieving pending message: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("Error retrieving pending messages: %v", err)),
+		})
+		return
+	}
+	selected, selectedIndexes, needChoice, errMsg := selectPendingItems(items, rawArg)
+	if errMsg != "" {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(errMsg),
+		})
+		return
+	}
+	if needChoice {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(formatPendingListMessage(items, fmt.Sprintf("⚠️ Ada %d pesan pending. Pilih nomor yang mau dibatalkan (`/unsend 1` atau `/unsend all`):", len(items)))),
+		})
 		return
 	}
 
-	deleteFilter := h.pendingLookupFilter(args, "send_message")
-	if pending_msg.User != "" {
-		deleteFilter = bson.M{"user": pending_msg.User, "parameter": "send_message"}
-	}
-	results, err := databases.MongoManager.DeleteOne(
-		h.config.Databases.MongoDB.DBAlias,
-		h.config.Databases.MongoDB.DBName,
-		h.pendingCollectionName(),
-		deleteFilter,
-	)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Failed to cancel pending message: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
+	var lines []string
+	for i, item := range selected {
+		if item.Parameter == "send_file" && strings.TrimSpace(item.PendingFile) != "" {
+			_ = os.Remove(item.PendingFile)
 		}
-		return
-	}
-
-	if results.DeletedCount == 0 {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("No pending messages found."),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
+		if delErr := h.deletePendingItem(item); delErr != nil {
+			lines = append(lines, fmt.Sprintf("❌ [%d] Gagal membatalkan pesan ke %s: %v", selectedIndexes[i], formatRecipientLabel(item.RecipientName, item.PendingNumber), delErr))
+			continue
 		}
-		return
+		lines = append(lines, fmt.Sprintf("🗑️ [%d] Pending dibatalkan (Penerima: %s)", selectedIndexes[i], formatRecipientLabel(item.RecipientName, item.PendingNumber)))
+		h.notifyAsyncUnsendHistory(args, item)
 	}
 
-	name := pending_msg.PendingNumber
-	contact_info, err := h.waclient.GetContact(context.Background(), pending_msg.PendingNumber)
-	if err != nil {
-		log.Printf("error getting contact info for pending number %s: %v", pending_msg.PendingNumber, err)
-	}
-
-	name = contact_info.PushName
-	if contact_info.FullName != "" {
-		name = contact_info.FullName
-	}
-
-	resolvedSender := h.resolveSender(args.Evt)
-	replyStatus, err := h.responder.Reply(
-		context.Background(),
-		[]openai.ChatCompletionMessage{
-			{
-				Role:    h.isFromGroup(args.Evt),
-				Content: fmt.Sprintf("Send message to %s has been canceled.", name),
-			},
-		},
-		true,
-		ports.HISTORY,
-		resolvedSender,
-	)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Failed to send cancellation confirmation: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-			return
-		}
-		return
-	}
-
-	if replyStatus == ai_providers_api.SUCCESS {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("⚙️ Tell Agent to Unsend Pending Message"),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-			return
-		}
+	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+		Conversation: proto.String(strings.Join(lines, "\n")),
+	}); err != nil {
+		log.Printf("failed to send reply message: %v", err)
 	}
 }
 
 func (h *Agents) GetPendingFile(args CommandArgs) {
-	var pending_file AgentOnHoldFile
-	filter := h.pendingLookupFilter(args, "send_file")
-	err := databases.MongoManager.FindOne(
-		h.config.Databases.MongoDB.DBAlias,
-		h.config.Databases.MongoDB.DBName,
-		h.pendingCollectionName(),
-		filter,
-		&pending_file,
-	)
+	items, err := h.listPendingItems(args, "send_file")
 	if err != nil {
-		if err == databases.ErrDocumentNotFound {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("No pending files found."),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Error retrieving pending file: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("Error retrieving pending files: %v", err)),
+		})
 		return
 	}
-	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-		Conversation: proto.String(fmt.Sprintf("Pending file to send to %s:\n\nFile: %s\nCaption: %s", pending_file.PendingNumber, pending_file.PendingFile, pending_file.PendingCaption)),
-	}); err != nil {
-		log.Printf("failed to send reply message: %v", err)
+	if len(items) == 0 {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String("No pending files found."),
+		})
+		return
 	}
+	_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+		Conversation: proto.String(formatPendingListMessage(items, fmt.Sprintf("📎 *Daftar Pending Files (%d)*", len(items)))),
+	})
 }
 
 func (h *Agents) SendPendingFileFromAgent(args CommandArgs) {
-
-	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-		Conversation: proto.String("⚙️ Processing your request to send file..."),
-	}); err != nil {
-		log.Printf("failed to send reply message: %v", err)
-		return
-	}
-
-	go func() {
+	rawArg := strings.TrimSpace(strings.TrimPrefix(args.Text, RegisteredCommands().SendPendingFile.Command))
+	kind, _, _ := parsePendingRefArg(rawArg)
+	if kind == "other" {
 		proc, err := h.throwToAgent(args, RegisteredCommands().SendPendingFile.Command)
 		if err != nil {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 				Conversation: proto.String(fmt.Sprintf("Failed to process command: %v", err)),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
+			})
 			return
 		}
 		if proc {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("Processing your request to send file..."),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
+			_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("⚙️ Processing your request to send file..."),
+			})
 			return
 		}
-		var pending_file AgentOnHoldFile
-		filter := h.pendingLookupFilter(args, "send_file")
-		err = databases.MongoManager.FindOne(
-			h.config.Databases.MongoDB.DBAlias,
-			h.config.Databases.MongoDB.DBName,
-			h.pendingCollectionName(),
-			filter,
-			&pending_file,
-		)
+	}
 
-		if err != nil {
-			if err == databases.ErrDocumentNotFound {
-				if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-					Conversation: proto.String("No pending files found."),
-				}); err != nil {
-					log.Printf("failed to send reply message: %v", err)
-				}
-				return
-			}
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String(fmt.Sprintf("Error retrieving pending file: %v", err)),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-
-		new_jid, err := h.waclient.ParseJID(pending_file.PendingNumber)
-		if err != nil {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String(fmt.Sprintf("Invalid pending number format: %v", err)),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-
-		caption := pending_file.PendingCaption
-		if caption == "" {
-			caption = "File attached"
-		}
-
-		err = h.waclient.SendFile(context.Background(), new_jid.String(), pending_file.PendingFile, caption)
-		if err != nil {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String(fmt.Sprintf("Failed to send pending file: %v", err)),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-
-		if err := os.Remove(pending_file.PendingFile); err != nil {
-			log.Printf("failed to delete file: %v", err)
-		}
-
-		// Clear the pending file after sending
-		delete_filter := h.pendingLookupFilter(args, "send_file")
-		if pending_file.User != "" {
-			delete_filter = bson.M{"user": pending_file.User, "parameter": "send_file"}
-		}
-		results, err := databases.MongoManager.DeleteOne(
-			h.config.Databases.MongoDB.DBAlias,
-			h.config.Databases.MongoDB.DBName,
-			h.pendingCollectionName(),
-			delete_filter,
-		)
-		if err != nil {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String(fmt.Sprintf("Failed to clear pending file: %v", err)),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-
-		if results.DeletedCount == 0 {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("Pending file sent but failed to clear from database."),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-
-		name := pending_file.PendingNumber
-
-		contact_info, err := h.waclient.GetContact(context.Background(), pending_file.PendingNumber)
-		if err != nil {
-			log.Printf("error getting contact info for pending number %s: %v", pending_file.PendingNumber, err)
-		}
-
-		name = contact_info.PushName
-		if contact_info.FullName != "" {
-			name = contact_info.FullName
-		}
-
-		err = h.manager.StoreInboxMessage(ports.InboxMessage{
-			JID:        new_jid,
-			MsgID:      pkg.GenerateUID(),
-			FullName:   contact_info.FullName,
-			PushName:   contact_info.PushName,
-			Number:     pending_file.PendingNumber,
-			Message:    fmt.Sprintf("[File Attached] %s", pending_file.PendingCaption),
-			FromMe:     true,
-			ReceivedAt: time.Now().Unix(),
-			Read:       false,
+	items, err := h.listPendingItems(args, "send_file")
+	if err != nil {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("Error retrieving pending files: %v", err)),
 		})
-		if err != nil {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String(err.Error()),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-		}
+		return
+	}
+	selected, selectedIndexes, needChoice, errMsg := selectPendingItems(items, rawArg)
+	if errMsg != "" {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(errMsg),
+		})
+		return
+	}
+	if needChoice {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(formatPendingListMessage(items, fmt.Sprintf("⚠️ Ada %d file pending. Pilih `/file-send 1` atau `/file-send all`:", len(items)))),
+		})
+		return
+	}
 
-		senderHistoryMessage := fmt.Sprintf(
-			"SYSTEM EVENT: The pending WhatsApp file to %s (%s) has been confirmed with /file-send and sent successfully.\nFile: %s\nCaption: %s",
-			name,
-			pending_file.PendingNumber,
-			pending_file.PendingFile,
-			pending_file.PendingCaption,
-		)
-
-		resolvedSender := h.resolveSender(args.Evt)
-		fileSummary := strings.TrimSpace(pending_file.PendingCaption)
-		if fileSummary == "" {
-			fileSummary = fmt.Sprintf("[File sent: %s]", pending_file.PendingFile)
+	var lines []string
+	for i, item := range selected {
+		recipientLabel, sendErr := h.deliverPendingItemFast(args, item)
+		if sendErr != nil {
+			lines = append(lines, fmt.Sprintf("❌ [%d] Gagal kirim file ke %s: %v", selectedIndexes[i], formatRecipientLabel(item.RecipientName, item.PendingNumber), sendErr))
+			continue
 		}
-		h.registerPeerRelayOutbound(
-			h.requesterThreadChatJID(args, resolvedSender),
-			resolvedSender.ToNonAD().String(),
-			args.Evt.Info.PushName,
-			new_jid.ToNonAD().String(),
-			name,
-			fileSummary,
-			"",
-		)
-		recipientHistoryMessage := fmt.Sprintf(
-			"SYSTEM EVENT: The AI agent sent a WhatsApp file to this thread on behalf of %s.\nFile: %s\nCaption: %s",
-			resolvedSender.String(),
-			pending_file.PendingFile,
-			pending_file.PendingCaption,
-		)
-
-		senderReplyStatus, err := h.recordAgentHistory(
-			context.Background(),
-			resolvedSender,
-			h.isFromGroup(args.Evt),
-			senderHistoryMessage,
-		)
-		if err != nil {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String(fmt.Sprintf("File was sent, but failed to notify sender agent history: %v", err)),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-				return
-			}
-			return
-		}
-
-		recipientReplyStatus, err := h.recordAgentHistory(
-			context.Background(),
-			new_jid,
-			recipientThreadGroupID(new_jid),
-			recipientHistoryMessage,
-		)
-		if err != nil {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String(fmt.Sprintf("File was sent, but failed to notify recipient agent history: %v", err)),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-				return
-			}
-			return
-		}
-
-		if senderReplyStatus == ai_providers_api.SUCCESS && recipientReplyStatus == ai_providers_api.SUCCESS {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("⚙️ File has been sent by the agent"),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-				return
-			}
-		} else {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("File was sent, but failed to update all agent histories."),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-				return
-			}
-		}
-	}()
+		lines = append(lines, fmt.Sprintf("✅ [%d] File terkirim ke %s (`%s`)", selectedIndexes[i], recipientLabel, item.PendingFile))
+	}
+	_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+		Conversation: proto.String(strings.Join(lines, "\n")),
+	})
 }
 
 func (h *Agents) UnsendPendingFileFromAgent(args CommandArgs) {
-	var pending_file AgentOnHoldFile
-	filter := h.pendingLookupFilter(args, "send_file")
-	err := databases.MongoManager.FindOne(
-		h.config.Databases.MongoDB.DBAlias,
-		h.config.Databases.MongoDB.DBName,
-		h.pendingCollectionName(),
-		filter,
-		&pending_file,
-	)
-
+	rawArg := strings.TrimSpace(strings.TrimPrefix(args.Text, RegisteredCommands().UnsendPendingFile.Command))
+	items, err := h.listPendingItems(args, "send_file")
 	if err != nil {
-		if err == databases.ErrDocumentNotFound {
-			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-				Conversation: proto.String("No pending files found."),
-			}); err != nil {
-				log.Printf("failed to send reply message: %v", err)
-			}
-			return
-		}
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Error retrieving pending file: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-		}
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("Error retrieving pending files: %v", err)),
+		})
+		return
+	}
+	selected, selectedIndexes, needChoice, errMsg := selectPendingItems(items, rawArg)
+	if errMsg != "" {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(errMsg),
+		})
+		return
+	}
+	if needChoice {
+		_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(formatPendingListMessage(items, fmt.Sprintf("⚠️ Ada %d file pending. Pilih `/file-unsend 1` atau `/file-unsend all`:", len(items)))),
+		})
 		return
 	}
 
-	if err := os.Remove(pending_file.PendingFile); err != nil {
-		log.Printf("failed to delete file: %v", err)
-	}
-
-	deleteFilter := h.pendingLookupFilter(args, "send_file")
-	if pending_file.User != "" {
-		deleteFilter = bson.M{"user": pending_file.User, "parameter": "send_file"}
-	}
-	results, err := databases.MongoManager.DeleteOne(
-		h.config.Databases.MongoDB.DBAlias,
-		h.config.Databases.MongoDB.DBName,
-		h.pendingCollectionName(),
-		deleteFilter,
-	)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Failed to cancel pending file: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
+	var lines []string
+	for i, item := range selected {
+		if strings.TrimSpace(item.PendingFile) != "" {
+			_ = os.Remove(item.PendingFile)
 		}
-		return
-	}
-
-	if results.DeletedCount == 0 {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("No pending files found."),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
+		if delErr := h.deletePendingItem(item); delErr != nil {
+			lines = append(lines, fmt.Sprintf("❌ [%d] Gagal batalkan file ke %s: %v", selectedIndexes[i], formatRecipientLabel(item.RecipientName, item.PendingNumber), delErr))
+			continue
 		}
-		return
+		lines = append(lines, fmt.Sprintf("🗑️ [%d] Pending file dibatalkan (Penerima: %s)", selectedIndexes[i], formatRecipientLabel(item.RecipientName, item.PendingNumber)))
+		h.notifyAsyncUnsendHistory(args, item)
 	}
-
-	name := pending_file.PendingNumber
-	contact_info, err := h.waclient.GetContact(context.Background(), pending_file.PendingNumber)
-	if err != nil {
-		log.Printf("error getting contact info for pending number %s: %v", pending_file.PendingNumber, err)
-	}
-
-	name = contact_info.PushName
-	if contact_info.FullName != "" {
-		name = contact_info.FullName
-	}
-
-	resolvedSender := h.resolveSender(args.Evt)
-	replyStatus, err := h.responder.Reply(
-		context.Background(),
-		[]openai.ChatCompletionMessage{
-			{
-				Role:    h.isFromGroup(args.Evt),
-				Content: fmt.Sprintf("Send file to %s has been canceled.", name),
-			},
-		},
-		true,
-		ports.HISTORY,
-		resolvedSender,
-	)
-	if err != nil {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Failed to send cancellation confirmation: %v", err)),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-			return
-		}
-		return
-	}
-
-	if replyStatus == ai_providers_api.SUCCESS {
-		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("⚙️ Tell Agent to Unsend Pending File"),
-		}); err != nil {
-			log.Printf("failed to send reply message: %v", err)
-			return
-		}
-	}
+	_ = h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+		Conversation: proto.String(strings.Join(lines, "\n")),
+	})
 }
 
 func (h *Agents) SelectAIProvider(args CommandArgs) {

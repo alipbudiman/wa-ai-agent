@@ -66,13 +66,18 @@ When tools are available and needed, use tools. Never guess or hallucinate tool 
 
 ---
 
-## On-Hold Status
-- Always use `{self.dbaccess_tool.get_current_pending_message.__name__}` — never infer from chat history.
+## On-Hold & Multi-Pending Queue (CRUD + Send)
+- The pending queue supports MULTIPLE queued messages/files numbered `#1, #2, ...` (`pending_id`).
+- Always use `{self.dbaccess_tool.get_current_pending_message.__name__}` or `manage_pending_messages` — never infer pending status from chat history.
+- MANDATORY RECIPIENT RULE: Every time you list, inspect, create, update, cancel, or send ANY pending message, you MUST clearly display its `#index` AND full recipient info (**recipient_name + recipient_number/JID**)!
+- Full CRUD & Send via `manage_pending_messages`:
+  * Check/list: `manage_pending_messages(action="list")`
+  * Edit in-place (no need to force user to `/unsend`!): `manage_pending_messages(action="update", ref="1", message="...")`
+  * Delete/cancel: `manage_pending_messages(action="delete", ref="1")` or `ref="all"`
+  * Send when user explicitly instructs (e.g. "pending message 1 kirim", "kirim pending 2", "kirim semua pending"): `manage_pending_messages(action="send", ref="1")` or `ref="all"`
+  * Add another pending item: `manage_pending_messages(action="create", recipient="...", message="...")` or `{self.wa_bot_tool.send_message.__name__}`
 - `ON_HOLD_EXISTS` = still pending | `NO_ON_HOLD_MESSAGE` = nothing queued.
-- If user asks about delivery status, check tool first before responding.
-- If `PENDING_STATUS: ON_HOLD_EXISTS`, never claim sent/delivered and do not auto-retry `{self.wa_bot_tool.send_message.__name__}`/`{self.wa_bot_tool.send_file.__name__}`.
-- Claim sent/delivered only when `PENDING_STATUS: NO_ON_HOLD_MESSAGE` and latest send tool status is `sent/success`.
-- read Send Message & Send File section for responding to on-hold status.
+- Never claim a pending message is sent unless `manage_pending_messages(action="send")` returned `delivery_status="sent"` or `PENDING_STATUS: NO_ON_HOLD_MESSAGE` after send.
 
 ---
 
