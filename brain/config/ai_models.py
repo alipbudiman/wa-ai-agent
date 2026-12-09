@@ -1,7 +1,297 @@
+from dataclasses import dataclass
+import logging
 import os
+import re
+import time
+from typing import Any
 
+import requests
 from pydantic import BaseModel
 from backend.infrastructure.database.database import MongoDB
+
+logger = logging.getLogger("uvicorn.error")
+
+DEFAULT_COMPACT_RESERVE_RATIO = 0.25  # 25% reserved headroom (within 20%-30% band)
+MIN_COMPACT_RESERVE_RATIO = 0.20
+MAX_COMPACT_RESERVE_RATIO = 0.30
+DEFAULT_CONTEXT_WINDOW_FALLBACK = 32_768
+_CONTEXT_CACHE_TTL_SECONDS = 900  # 15 minutes for live provider probes
+_OPENROUTER_MODELS_CACHE_TTL_SECONDS = 3600  # 60 minutes
+
+_live_context_cache: dict[tuple[str, str], tuple[float, int, str]] = {}
+_openrouter_catalog_cache: tuple[float, dict[str, int]] = (0.0, {})
+
+
+@dataclass(frozen=True)
+class ContextWindowBudget:
+    """Resolved context window & automatic compaction thresholds for a provider/model."""
+
+    provider: str
+    model: str
+    context_window: int
+    reserve_ratio: float
+    compact_trigger_tokens: int
+    target_after_compact: int
+    reserved_tokens: int
+    source: str
+
+
+# Ordered pattern registry (first match wins) for all 7 supported providers.
+_MODEL_CONTEXT_REGISTRY: list[tuple[str, int]] = [
+    # Google Gemini (1M - 2M)
+    (r"gemini-1\.5-pro", 2_097_152),
+    (r"gemini-(?:1\.5|2\.0|2\.5|3(?:\.\d+)?)", 1_048_576),
+    # OpenAI (GPT-4.1 1M, GPT-5 400K, o1/o3/o4 200K, GPT-4o 128K, GPT-3.5 16K)
+    (r"gpt-4\.1", 1_047_576),
+    (r"gpt-5", 400_000),
+    (r"(?:^|/)(?:o1|o3|o4)(?:-|$)", 200_000),
+    (r"gpt-4o|gpt-4-turbo", 128_000),
+    (r"gpt-4(?!o|\.)", 8_192),
+    (r"gpt-3\.5", 16_385),
+    # Anthropic Claude (1M beta/tag or standard 200K)
+    (r"claude-.*1m", 1_000_000),
+    (r"claude-(?:opus-4|sonnet-4|haiku-4|3-7|3\.7|3-5|3\.5|3-)", 200_000),
+    (r"claude", 200_000),
+    # MiniMax
+    (r"minimax-text-01", 1_000_000),
+    (r"minimax-m2", 204_800),
+    (r"minimax", 204_800),
+    # DeepSeek / Qwen / Gemma / Llama / Mistral / Nemotron / Kimi / GLM
+    (r"kimi-k2|moonshot-v1-128k", 131_072),
+    (r"qwen3|qwen2\.5|qwq", 131_072),
+    (r"gemma4|gemma-4|gemma3|gemma-3", 131_072),
+    (r"gemma2|gemma-2", 8_192),
+    (r"llama-?3\.[123]|llama3\.[123]|llama-?4", 131_072),
+    (r"llama-?3(?:-|:|$)", 8_192),
+    (r"deepseek-(?:r1|v3|v4|chat|reasoner)", 131_072),
+    (r"nemotron|mistral-large|mistral-small|devstral|codestral", 131_072),
+    (r"mixtral|mistral", 32_768),
+    (r"glm-4|glm4|phi-4|phi4", 131_072),
+]
+
+_PROVIDER_DEFAULT_WINDOWS: dict[str, int] = {
+    "google": 1_048_576,
+    "anthropic": 200_000,
+    "openai": 128_000,
+    "minimax": 204_800,
+    "openrouter": 128_000,
+    "nvidia": 128_000,
+    "ollama": 32_768,
+}
+
+
+def _clamp_reserve_ratio(reserve_ratio: float | None = None) -> float:
+    raw = reserve_ratio
+    if raw is None:
+        env_raw = (os.getenv("REPLY_COMPACT_RESERVE_RATIO") or "").strip()
+        if env_raw:
+            try:
+                raw = float(env_raw)
+            except ValueError:
+                raw = DEFAULT_COMPACT_RESERVE_RATIO
+        else:
+            raw = DEFAULT_COMPACT_RESERVE_RATIO
+    return max(MIN_COMPACT_RESERVE_RATIO, min(MAX_COMPACT_RESERVE_RATIO, float(raw)))
+
+
+def _probe_ollama_context_window(base_url: str, model: str, timeout: float = 3.0) -> int | None:
+    clean_base = (base_url or "").strip().rstrip("/")
+    clean_model = (model or "").strip()
+    if not clean_base or not clean_model:
+        return None
+    try:
+        resp = requests.post(
+            f"{clean_base}/api/show",
+            json={"name": clean_model},
+            timeout=timeout,
+        )
+        if not resp.ok:
+            return None
+        data = resp.json() if resp.content else {}
+        if not isinstance(data, dict):
+            return None
+
+        # Check explicit parameter override (`num_ctx`) first if set in Modelfile
+        params_text = str(data.get("parameters") or "")
+        m_ctx = re.search(r"\bnum_ctx\s+(\d+)\b", params_text)
+        num_ctx_override = int(m_ctx.group(1)) if m_ctx else None
+
+        # Check model_info["<arch>.context_length"]
+        model_info = data.get("model_info")
+        arch_ctx: int | None = None
+        if isinstance(model_info, dict):
+            for k, v in model_info.items():
+                if str(k).endswith(".context_length") and isinstance(v, int) and v > 0:
+                    arch_ctx = v
+                    break
+
+        if num_ctx_override and num_ctx_override > 0:
+            return min(num_ctx_override, arch_ctx) if arch_ctx else num_ctx_override
+        if arch_ctx and arch_ctx > 0:
+            return arch_ctx
+    except Exception as exc:
+        logger.debug("Ollama /api/show context probe skipped for %s: %s", clean_model, exc)
+    return None
+
+
+def _probe_openrouter_context_window(model: str, timeout: float = 4.0) -> int | None:
+    global _openrouter_catalog_cache
+    clean_model = (model or "").strip()
+    if not clean_model:
+        return None
+
+    now = time.monotonic()
+    cached_at, catalog = _openrouter_catalog_cache
+    if not catalog or (now - cached_at) > _OPENROUTER_MODELS_CACHE_TTL_SECONDS:
+        try:
+            resp = requests.get("https://openrouter.ai/api/v1/models", timeout=timeout)
+            if resp.ok:
+                payload = resp.json()
+                items = payload.get("data") if isinstance(payload, dict) else []
+                fresh: dict[str, int] = {}
+                for item in items or []:
+                    if not isinstance(item, dict):
+                        continue
+                    mid = str(item.get("id") or "").strip().lower()
+                    ctx = item.get("context_length")
+                    if mid and isinstance(ctx, int) and ctx > 0:
+                        fresh[mid] = ctx
+                if fresh:
+                    _openrouter_catalog_cache = (now, fresh)
+                    catalog = fresh
+        except Exception as exc:
+            logger.debug("OpenRouter model catalog probe skipped: %s", exc)
+
+    return catalog.get(clean_model.lower())
+
+
+def _probe_google_context_window(api_key: str, model: str, timeout: float = 3.5) -> int | None:
+    clean_key = (api_key or "").strip()
+    clean_model = (model or "").strip()
+    if not clean_key or not clean_model:
+        return None
+    model_path = clean_model if clean_model.startswith("models/") else f"models/{clean_model}"
+    try:
+        resp = requests.get(
+            f"https://generativelanguage.googleapis.com/v1beta/{model_path}",
+            params={"key": clean_key},
+            timeout=timeout,
+        )
+        if not resp.ok:
+            return None
+        data = resp.json()
+        limit = data.get("inputTokenLimit") if isinstance(data, dict) else None
+        if isinstance(limit, int) and limit > 0:
+            return limit
+    except Exception as exc:
+        logger.debug("Google Gemini context probe skipped for %s: %s", clean_model, exc)
+    return None
+
+
+def resolve_model_context_window(
+    provider: str,
+    model: str,
+    *,
+    ollama_base_url: str = "",
+    google_api_key: str = "",
+    reserve_ratio: float | None = None,
+    allow_live_probe: bool = True,
+    context_window_override: int | None = None,
+) -> ContextWindowBudget:
+    """Resolve full context window and 20-30% compaction reserve for any configured provider/model."""
+    clean_provider = str(provider or "").strip().lower() or "default"
+    clean_model = str(model or "").strip()
+    ratio = _clamp_reserve_ratio(reserve_ratio)
+
+    def _build(ctx_len: int, src: str) -> ContextWindowBudget:
+        safe_ctx = max(4_096, int(ctx_len))
+        reserved = max(1_024, int(round(safe_ctx * ratio)))
+        trigger = max(2_048, safe_ctx - reserved)
+        target = max(1_536, int(round(safe_ctx * 0.45)))
+        return ContextWindowBudget(
+            provider=clean_provider,
+            model=clean_model or "default",
+            context_window=safe_ctx,
+            reserve_ratio=ratio,
+            compact_trigger_tokens=trigger,
+            target_after_compact=min(target, trigger - 512) if trigger > 2_048 else target,
+            reserved_tokens=reserved,
+            source=src,
+        )
+
+    if isinstance(context_window_override, int) and context_window_override >= 4_096:
+        return _build(context_window_override, "override")
+
+    env_override = (os.getenv("LLM_CONTEXT_WINDOW_OVERRIDE") or "").strip()
+    if env_override.isdigit() and int(env_override) >= 4_096:
+        return _build(int(env_override), "env:LLM_CONTEXT_WINDOW_OVERRIDE")
+
+    cache_key = (clean_provider, clean_model.lower())
+    now = time.monotonic()
+    cached = _live_context_cache.get(cache_key)
+    if cached and (now - cached[0]) < _CONTEXT_CACHE_TTL_SECONDS:
+        return _build(cached[1], cached[2])
+
+    # 1. Live provider probes (best accuracy for local Ollama, OpenRouter catalog, Google Gemini)
+    if allow_live_probe and clean_model:
+        probed_ctx: int | None = None
+        probed_src = ""
+        if clean_provider == "ollama" and ollama_base_url:
+            probed_ctx = _probe_ollama_context_window(ollama_base_url, clean_model)
+            probed_src = "live:ollama"
+        elif clean_provider == "openrouter":
+            probed_ctx = _probe_openrouter_context_window(clean_model)
+            probed_src = "live:openrouter"
+        elif clean_provider == "google" and google_api_key:
+            probed_ctx = _probe_google_context_window(google_api_key, clean_model)
+            probed_src = "live:google"
+
+        if probed_ctx and probed_ctx >= 2_048:
+            _live_context_cache[cache_key] = (now, probed_ctx, probed_src)
+            return _build(probed_ctx, probed_src)
+
+    # 2. Pattern registry matching model name (works across OpenRouter prefixes & all providers)
+    lower_model = clean_model.lower()
+    for pattern, ctx_len in _MODEL_CONTEXT_REGISTRY:
+        if re.search(pattern, lower_model):
+            _live_context_cache[cache_key] = (now, ctx_len, f"registry:{pattern}")
+            return _build(ctx_len, f"registry:{pattern}")
+
+    # 3. Provider-level default fallback
+    fallback_ctx = _PROVIDER_DEFAULT_WINDOWS.get(clean_provider, DEFAULT_CONTEXT_WINDOW_FALLBACK)
+    return _build(fallback_ctx, f"provider_default:{clean_provider}")
+
+
+def estimate_text_tokens(text: str) -> int:
+    """Fast deterministic token estimator (~3.6 chars/token conservative for ID+EN+JSON)."""
+    if not text:
+        return 0
+    return max(1, int(len(text) / 3.6) + 1)
+
+
+def estimate_messages_tokens(messages: list[Any], extra_text: str = "") -> int:
+    """Estimate total tokens across a LangChain message list plus system/context overhead."""
+    total = estimate_text_tokens(extra_text) if extra_text else 0
+    for msg in messages or []:
+        total += 6  # role + framing overhead
+        content = getattr(msg, "content", msg)
+        if isinstance(content, str):
+            total += estimate_text_tokens(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, str):
+                    total += estimate_text_tokens(part)
+                elif isinstance(part, dict):
+                    if part.get("type") == "image_url":
+                        total += 768  # typical multimodal image tile cost
+                    else:
+                        total += estimate_text_tokens(str(part.get("text") or part))
+        else:
+            total += estimate_text_tokens(str(content or ""))
+        tool_calls = getattr(msg, "tool_calls", None)
+        if tool_calls:
+            total += estimate_text_tokens(str(tool_calls))
+    return total
 
 
 DEFAULT_OLLAMA_EMBED_MODEL = (os.getenv("OLLAMA_EMBED_MODEL") or "embeddinggemma-2:latest").strip()
@@ -282,3 +572,76 @@ class AIModelConfigManager:
             upsert=True,
         )
         return self.get_agent_model_config()
+
+    def resolve_active_provider_and_model(
+        self,
+        agent_slot: str = "reply_model",
+    ) -> tuple[str, str, str, str]:
+        """Return (provider, model, ollama_base_url, google_api_key) for an agent slot."""
+        slot_cfg: AgentProvidersAndModel | None = None
+        try:
+            agent_models = self.get_agent_model_config()
+            slot_cfg = getattr(agent_models, agent_slot, None)
+        except Exception:
+            slot_cfg = None
+
+        provider = ""
+        model = ""
+        if slot_cfg is not None:
+            raw_prov = str(getattr(slot_cfg, "agent_provider", "") or "").strip().lower()
+            raw_mod = str(getattr(slot_cfg, "agent_model", "") or "").strip()
+            if raw_prov and raw_prov != "default":
+                provider = raw_prov
+                if raw_mod and raw_mod.lower() != "default":
+                    model = raw_mod
+
+        if not provider:
+            try:
+                prov_doc = self.collection.find_one({"config_name": "providers"}) or {}
+                provider = str(prov_doc.get("providers") or "").strip().lower()
+            except Exception:
+                provider = ""
+
+        ollama_base_url = ""
+        google_api_key = ""
+        try:
+            if provider == "ollama":
+                cfg = self.get_ollama_config()
+                ollama_base_url = cfg.base_url
+                model = model or cfg.model
+            elif provider == "openrouter":
+                model = model or self.get_openrouter_config().model
+            elif provider == "openai":
+                model = model or self.get_openai_config().model
+            elif provider == "anthropic":
+                model = model or self.get_anthropic_config().model or "claude-sonnet-4-5-20250929"
+            elif provider == "google":
+                cfg = self.get_google_config()
+                google_api_key = cfg.api_key
+                model = model or cfg.model
+            elif provider == "minimax":
+                model = model or self.get_minimax_config().model
+            elif provider == "nvidia":
+                model = model or self.get_nvidia_config().model
+        except Exception as exc:
+            logger.debug("resolve_active_provider_and_model fallback for %s: %s", provider, exc)
+
+        return provider or "default", model or "default", ollama_base_url, google_api_key
+
+    def get_agent_context_budget(
+        self,
+        agent_slot: str = "reply_model",
+        *,
+        reserve_ratio: float | None = None,
+        allow_live_probe: bool = True,
+    ) -> ContextWindowBudget:
+        """Compute active ContextWindowBudget (with 20-30% compaction reserve) for an agent."""
+        provider, model, ollama_url, google_key = self.resolve_active_provider_and_model(agent_slot=agent_slot)
+        return resolve_model_context_window(
+            provider=provider,
+            model=model,
+            ollama_base_url=ollama_url,
+            google_api_key=google_key,
+            reserve_ratio=reserve_ratio,
+            allow_live_probe=allow_live_probe,
+        )

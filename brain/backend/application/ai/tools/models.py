@@ -73,6 +73,13 @@ class BroadcastToAdminsInput(BaseModel):
             "'handoff' (user requested human/CS takeover), or 'escalation' (issue/decision needing admin attention)."
         ),
     )
+    file_ids: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional list of chat_storage file_ids (from this conversation) to forward along with the admin alert "
+            "(e.g. bukti transfer, foto dokumen, screenshot penting dari user)."
+        ),
+    )
 
 class SendFileInput(BaseModel):
     number: str = Field(

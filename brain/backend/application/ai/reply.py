@@ -37,22 +37,46 @@ from backend.application.ai.tools.dbaccess import DBAcess
 from backend.application.media.stt_ocr import MediaProcessingService
 
 from config.config import Config
+from config.ai_models import estimate_messages_tokens
 from backend.application.ingestion.loader import DocumentLoader
 from backend.application.ai.models import REPLY_AGENT
 from backend.application.ai.memory.conversation_memory import (
     ConversationMemoryStore,
     ReplyAgenticSearch,
 )
+from backend.application.ai.memory.reply_memory_v2 import (
+    GuestControlStore,
+    LongTermMemoryStore,
+    MemoryCuratorSubagent,
+    ShortTermMemoStore,
+)
+from backend.application.media.chat_storage import (
+    IsolatedChatStorage,
+    parse_incoming_media_markers,
+    strip_incoming_media_markers,
+)
+from backend.application.ai.tools.reply_timer import ReplyTimerService
 
 class State(MessagesState):
     summary: NotRequired[str]
     sender: NotRequired[str]
+    sender_meta: NotRequired[str]
+    incoming_image: NotRequired[str]
     rag_context: NotRequired[str]
     rag_query: NotRequired[str]
     memory_context: NotRequired[str]
+    long_term_memory_context: NotRequired[str]
+    memo_context: NotRequired[str]
+    additional_context: NotRequired[str]
+    additional_tool_directives: NotRequired[str]
+    isolation_instruction_text: NotRequired[str]
+    isolation_follow_main: NotRequired[bool]
+    media_storage_context: NotRequired[str]
+    wa_chat_history_context: NotRequired[str]
     agentic_search_context: NotRequired[str]
     catalog_context: NotRequired[str]
     catalog_message_sent: NotRequired[bool]
+    suppress_immediate_reply: NotRequired[bool]
     custom_tool_context: NotRequired[str]
     custom_tool_query: NotRequired[str]
     guardrail_safe: NotRequired[bool]
@@ -130,6 +154,17 @@ class ReplyAgentUsecase:
 
         self.doc_loader = DocumentLoader(collection_name=REPLY_AGENT)
         self.memory_store = ConversationMemoryStore(config=self.config)
+        self.memo_store = ShortTermMemoStore()
+        self.long_term_memory = LongTermMemoryStore(config=self.config)
+        self.memory_curator = MemoryCuratorSubagent(store=self.long_term_memory)
+        self.guest_controls = GuestControlStore()
+        self.chat_storage = IsolatedChatStorage(media_service=self.media_service)
+        self.timer_service = ReplyTimerService(
+            wa_integration=self.wa_integration_tool,
+            chat_storage=self.chat_storage,
+            memory_store=self.memory_store,
+            reply_agent=self,
+        )
         self.agentic_search = ReplyAgenticSearch(
             memory_store=self.memory_store,
             doc_loader=self.doc_loader,
@@ -156,13 +191,17 @@ class ReplyAgentUsecase:
         except Exception:
             return False
 
-    def _active_sys_msg(self) -> str:
-        """Resolve active Reply Agent role dynamically from live MongoDB persona.
+    def _active_sys_msg(self, state: State | None = None) -> str:
+        """Resolve effective Reply Agent role honoring `isolation_instruction` (n27-n30) & live persona.
 
-        When an active custom persona is configured, it REPLACES the legacy default
-        identity (`self.sys_msg`) so the conversation flows 100% according to the
-        configured persona/roleplay/instructions without conflicting defaults.
+        Branching (`n28`):
+        - If `isolation_instruction` is active and `follow_main == False` (`n30`):
+          follow ONLY `isolation_instruction` (overrides main persona completely for this chat).
+        - If `isolation_instruction` is active and `follow_main == True` (`n29`):
+          compose main Reply persona + `# Isolation Instruction (Per-Chat)`.
+        - Otherwise: use live Reply persona (or fallback `self.sys_msg`).
         """
+        base_role = self.sys_msg
         try:
             doc = self.persona_store.get_persona("reply")
             if doc.enabled and (
@@ -170,10 +209,29 @@ class ReplyAgentUsecase:
                 or (doc.roleplay or "").strip()
                 or (doc.instruction or "").strip()
             ):
-                return compose_system_message("", doc)
+                base_role = compose_system_message("", doc)
         except Exception as exc:
             logger.warning("Failed loading active reply persona (using fallback): %s", exc)
-        return self.sys_msg
+
+        iso_text = str((state or {}).get("isolation_instruction_text") or "").strip()
+        if not iso_text:
+            return base_role
+
+        follow_main = bool((state or {}).get("isolation_follow_main", True))
+        if not follow_main:
+            # n30: ONLY follow isolation_instruction for this specific chat
+            return (
+                "ISOLATION INSTRUCTION (EXCLUSIVE PER-CHAT OVERRIDE — follow_main=False):\n"
+                "Ikuti HANYA instruksi khusus untuk percakapan ini di bawah ini (menggantikan persona/instruksi utama):\n\n"
+                f"{iso_text}"
+            )
+        # n29: merge main persona + per-chat isolation_instruction
+        return (
+            f"{base_role}\n\n"
+            "PER-CHAT ISOLATION INSTRUCTION (MERGED — follow_main=True):\n"
+            "Selain persona & instruksi utama di atas, terapkan juga arahan khusus untuk percakapan ini:\n\n"
+            f"{iso_text}"
+        )
 
     
     def __llm(
@@ -301,6 +359,115 @@ class ReplyAgentUsecase:
             logger.error(f"Reply agentic search error: {e}")
             return {"agentic_search_context": ""}
     
+    def __intake_media_to_storage(self, state: State) -> dict[str, Any]:
+        """Node n24: validate, store incoming guest images/files into isolated chat_storage & run Vision/Doc read."""
+        sender = str(state.get("sender") or "").strip()
+        raw_query = str(state.get("rag_query") or self.__latest_user_text(state, max_messages=1)).strip()
+        explicit_image = str(state.get("incoming_image") or "").strip()
+
+        descriptors = parse_incoming_media_markers(raw_query)
+        if explicit_image and not any(d.get("path") == explicit_image for d in descriptors):
+            descriptors.append({"kind": "image", "path": explicit_image, "mime": "image/jpeg"})
+
+        stored_lines: list[str] = []
+        for desc in descriptors:
+            src_path = desc.get("path", "").strip()
+            if not src_path or not sender:
+                continue
+            try:
+                rec = self.chat_storage.store_incoming_file(
+                    chat_id=sender,
+                    source_path=src_path,
+                    kind_hint=desc.get("kind", ""),
+                    mime_type=desc.get("mime", ""),
+                    original_name=desc.get("filename", ""),
+                    caption=strip_incoming_media_markers(raw_query),
+                    run_inspection=True,
+                )
+                vision_note = rec.get("vision_summary") or "(tidak ada teks/ringkasan visual terdeteksi)"
+                stored_lines.append(
+                    f"[stored_file: file_id={rec['file_id']} | kind={rec['kind']} | name={rec['original_name']} | "
+                    f"mime={rec['mime_type']} | size={rec['size_bytes']}B]\n"
+                    f"Visual / Document Content Analysis:\n{vision_note}"
+                )
+            except Exception as exc:
+                logger.warning("IsolatedChatStorage rejected/skipped incoming media '%s': %s", src_path, exc)
+                stored_lines.append(f"[incoming_media_rejected: path={src_path} | reason={exc}]")
+
+        existing_files = self.chat_storage.list_chat_files(sender, limit=6) if sender else []
+        if existing_files and not stored_lines:
+            existing_summary = "; ".join(
+                f"{f['file_id']} ({f.get('kind')}: {f.get('original_name')})" for f in existing_files
+            )
+            stored_lines.append(f"Previously stored files in this chat_storage: {existing_summary}")
+
+        return {"media_storage_context": "\n\n".join(stored_lines)}
+
+    def __load_context_harnesses(self, state: State) -> dict[str, Any]:
+        """Nodes n4, n5, n6, n27-n30, n31: read Short-Term Memo, Additional Context, Long-Term Memory,
+        Isolation Instruction (`follow_main`), and WA Bot Chat History harness."""
+        sender = str(state.get("sender") or "").strip()
+        query = strip_incoming_media_markers(
+            str(state.get("rag_query") or self.__latest_user_text(state, max_messages=1))
+        ).strip()
+
+        memo_text = ""
+        try:
+            memo_doc = self.memo_store.get_memo(sender) if sender else {}
+            memo_text = self.memo_store.format_for_prompt(memo_doc)
+        except Exception as exc:
+            logger.debug("Short-term memo load skipped for %s: %s", sender, exc)
+
+        add_ctx_text = ""
+        add_tool_dir = ""
+        iso_text = ""
+        iso_follow_main = True
+        try:
+            controls = self.guest_controls.get_guest_controls(sender) if sender else {}
+            add_cfg = controls.get("additional_context")
+            if isinstance(add_cfg, dict) and add_cfg.get("enabled"):
+                add_ctx_text = str(add_cfg.get("context") or "").strip()
+                add_tool_dir = str(add_cfg.get("tool_directives") or "").strip()
+            iso_cfg = controls.get("isolation_instruction")
+            if isinstance(iso_cfg, dict) and iso_cfg.get("enabled") and str(iso_cfg.get("instruction") or "").strip():
+                iso_text = str(iso_cfg.get("instruction") or "").strip()
+                iso_follow_main = bool(iso_cfg.get("follow_main", True))
+        except Exception as exc:
+            logger.debug("Guest controls load skipped for %s: %s", sender, exc)
+
+        ltm_text = ""
+        try:
+            if sender:
+                ltm_hits = self.long_term_memory.retrieve(sender, query or "context", limit=6)
+                ltm_text = self.long_term_memory.format_for_prompt(ltm_hits)
+        except Exception as exc:
+            logger.debug("Long-term memory retrieve skipped for %s: %s", sender, exc)
+
+        wa_hist_text = ""
+        try:
+            if sender:
+                hist_items = self.wa_integration_tool.get_chat_history(sender, limit=14)
+                if hist_items:
+                    lines = []
+                    for item in hist_items[-12:]:
+                        who = "Saya/Bot" if item.get("from_me") else (item.get("sender_name") or "User")
+                        msg_clean = strip_incoming_media_markers(str(item.get("message") or "")).strip()
+                        if msg_clean:
+                            lines.append(f"- {who}: {msg_clean[:320]}")
+                    wa_hist_text = "\n".join(lines)
+        except Exception as exc:
+            logger.debug("WA chat history harness skipped for %s: %s", sender, exc)
+
+        return {
+            "memo_context": memo_text,
+            "additional_context": add_ctx_text,
+            "additional_tool_directives": add_tool_dir,
+            "isolation_instruction_text": iso_text,
+            "isolation_follow_main": iso_follow_main,
+            "long_term_memory_context": ltm_text,
+            "wa_chat_history_context": wa_hist_text,
+        }
+
     def __load_catalog_context(self, state: State):
         """
         Load relevant catalog information for the current turn, if applicable.
@@ -612,11 +779,43 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             )
 
         tools.append(self.catalog_tools.get_catalog_tool_by_id(sender=sender))
-        tools.append(self.wa_integration_tool.broadcast_to_admins(client_number=sender))
+        tools.append(self.wa_integration_tool.broadcast_to_admins(client_number=sender, chat_storage=self.chat_storage))
         tools.append(self.media_service.make_ocr_image_tool())
         tools.append(self.media_service.make_read_document_tool())
         if sender:
             tools.append(self.memory_store.make_user_memory_search_tool(sender=sender))
+            tools.append(self.chat_storage.make_list_files_tool(chat_id=sender))
+            tools.append(self.chat_storage.make_send_file_tool(chat_id=sender, wa_integration=self.wa_integration_tool))
+            tools.append(self.timer_service.make_schedule_delayed_reply_tool(chat_jid=sender))
+
+            def _search_ltm(query: str, limit: int = 6) -> str:
+                hits = self.long_term_memory.retrieve(sender, query, limit=max(1, min(12, int(limit))))
+                return self.long_term_memory.format_for_prompt(hits) or "Tidak ada memori jangka panjang yang cocok."
+
+            tools.append(
+                StructuredTool.from_function(
+                    func=_search_ltm,
+                    name="search_long_term_memory",
+                    description="Cari fakta jangka panjang yang tersimpan di long-term vector memory untuk user ini.",
+                )
+            )
+
+            def _get_wa_history(limit: int = 20) -> str:
+                items = self.wa_integration_tool.get_chat_history(sender, limit=max(1, min(50, int(limit))))
+                if not items:
+                    return "Belum ada riwayat chat tambahan di WA Bot inbox."
+                return "\n".join(
+                    f"- {'Saya/Bot' if it.get('from_me') else (it.get('sender_name') or 'User')}: {strip_incoming_media_markers(str(it.get('message') or ''))[:350]}"
+                    for it in items
+                )
+
+            tools.append(
+                StructuredTool.from_function(
+                    func=_get_wa_history,
+                    name="get_whatsapp_chat_history",
+                    description="Ambil riwayat percakapan WhatsApp terbaru langsung dari WA Bot inbox (termasuk pesan remote) bila butuh konteks lebih jauh.",
+                )
+            )
         return tools
 
     @staticmethod
@@ -646,10 +845,24 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             }
 
         result = await ToolNode(tools).ainvoke(state)
-        if self.__catalog_tool_message_sent(result.get("messages", [])):
+        tool_msgs = result.get("messages", [])
+        if self.__catalog_tool_message_sent(tool_msgs):
             result["catalog_message_sent"] = True
+        if self.__timer_suppressed_immediate(tool_msgs):
+            result["suppress_immediate_reply"] = True
 
         return result
+
+    def __timer_suppressed_immediate(self, messages: list) -> bool:
+        for message in reversed(messages):
+            if not isinstance(message, ToolMessage):
+                continue
+            if getattr(message, "name", "") != "schedule_delayed_reply":
+                continue
+            payload = self.__tool_message_payload(message)
+            if isinstance(payload, dict) and payload.get("success") is True and payload.get("suppress_immediate_reply") is True:
+                return True
+        return False
 
     @staticmethod
     def __tool_message_payload(message: ToolMessage) -> dict:
@@ -687,11 +900,11 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
 
         return False
 
-    def __route_after_conversation(self, state: State) -> Literal["tools", "summarize_conversation", "__end__"]:
+    def __route_after_conversation(self, state: State) -> Literal["tools", "keep_conversation"]:
         if self.__has_pending_tool_calls(state):
             return "tools"
 
-        return self.should_continue(state)
+        return "keep_conversation"
 
     def __route_after_tools(self, state: State) -> Literal["conversation", "catalog_follow_up"]:
         if state.get("catalog_message_sent"):
@@ -760,6 +973,63 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             flags=re.IGNORECASE | re.DOTALL,
         )
         return cleaned.strip()
+
+    @staticmethod
+    def __clean_legacy_message_text(text: str) -> str:
+        """Strip legacy metadata wrappers so multi-turn chat history reads naturally."""
+        cleaned = str(text or "").strip()
+        if cleaned.startswith("[Operator] "):
+            cleaned = cleaned[len("[Operator] "):].strip()
+        # Strip old "SYSTEM EVENT: The AI agent sent this WhatsApp message...\nSent message:\n" wrapper
+        m_sys = re.search(r"Sent message:\s*\n([\s\S]+)$", cleaned)
+        if cleaned.startswith("SYSTEM EVENT:") and m_sys:
+            cleaned = m_sys.group(1).strip()
+        # Strip old "Current user identifier: ..., contact info: ... send at ... Message: <actual>" wrapper
+        m_legacy = re.match(r"^Current user identifier:.*?Message:\s*([\s\S]+)$", cleaned)
+        if m_legacy:
+            cleaned = m_legacy.group(1).strip()
+        return strip_incoming_media_markers(cleaned)
+
+    def __build_native_multi_turn_messages(self, messages: list, max_prior: int = 14) -> list:
+        """Build clean native multi-turn HumanMessage/AIMessage pairs + active turn tool sequence.
+
+        Replaces the old single-turn flattening that made Q&A and remote-send follow-ups
+        feel fragmented and unnatural.
+        """
+        if not messages:
+            return []
+
+        latest_human_index = -1
+        for index in range(len(messages) - 1, -1, -1):
+            if isinstance(messages[index], HumanMessage):
+                latest_human_index = index
+                break
+
+        if latest_human_index < 0:
+            return messages[-1:]
+
+        prior_raw = messages[:latest_human_index]
+        current_turn = list(messages[latest_human_index:])
+
+        cleaned_prior: list[Any] = []
+        for msg in prior_raw:
+            if isinstance(msg, SystemMessage):
+                continue
+            if getattr(msg, "type", "") == "tool":
+                continue
+            if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+                continue
+            text = self.__clean_legacy_message_text(
+                self.__strip_raw_tool_output(self.__content_to_text(getattr(msg, "content", "")))
+            )
+            if not text:
+                continue
+            if isinstance(msg, HumanMessage):
+                cleaned_prior.append(HumanMessage(content=text))
+            elif isinstance(msg, AIMessage):
+                cleaned_prior.append(AIMessage(content=text))
+
+        return cleaned_prior[-max_prior:] + current_turn
 
     def __current_turn_messages(self, messages: list) -> list:
         latest_human_index = -1
@@ -852,6 +1122,13 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         """
         rag_context = str(state.get("rag_context", "") or "").strip()
         memory_context = str(state.get("memory_context", "") or "").strip()
+        long_term_memory_context = str(state.get("long_term_memory_context", "") or "").strip()
+        memo_context = str(state.get("memo_context", "") or "").strip()
+        additional_context = str(state.get("additional_context", "") or "").strip()
+        additional_tool_directives = str(state.get("additional_tool_directives", "") or "").strip()
+        media_storage_context = str(state.get("media_storage_context", "") or "").strip()
+        wa_chat_history_context = str(state.get("wa_chat_history_context", "") or "").strip()
+        sender_meta = str(state.get("sender_meta", "") or "").strip()
         agentic_search_context = str(state.get("agentic_search_context", "") or "").strip()
         catalog_context = str(state.get("catalog_context", "") or "").strip()
         custom_tool_context = str(state.get("custom_tool_context", "") or "").strip()
@@ -865,7 +1142,17 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         memory_context_block = (
             memory_context
             if memory_context
-            else "No relevant long-term conversation memory hits were found for this turn."
+            else "No relevant conversation memory hits were found for this turn."
+        )
+        long_term_memory_block = (
+            long_term_memory_context
+            if long_term_memory_context
+            else "No curated long-term memory facts stored for this user yet."
+        )
+        memo_context_block = (
+            memo_context
+            if memo_context
+            else "No prior short-term memo yet (treat as opening/fresh context)."
         )
         agentic_search_block = (
             agentic_search_context
@@ -884,47 +1171,78 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         )
 
         summary_block = summary if summary else "No prior summary is available."
-        history_context = self.__history_context(state.get("messages", []))
-        history_context_block = (
-            history_context
-            if history_context
-            else "No prior conversation history is included."
-        )
-        latest_user_request = str(
-            state.get("rag_query") or self.__latest_user_text(state, max_messages=1)
+        latest_user_request = strip_incoming_media_markers(
+            str(state.get("rag_query") or self.__latest_user_text(state, max_messages=1))
         ).strip()
-        has_custom_persona = self._has_active_custom_persona()
+        has_custom_persona = self._has_active_custom_persona() or bool(
+            str(state.get("isolation_instruction_text") or "").strip()
+        )
         scope_guard_block = (
-            "Governed dynamically by the active custom Persona & Instruksi above."
+            "Governed dynamically by the active Persona / Isolation Instruction above."
             if has_custom_persona
             else self.__detect_out_of_scope_request(latest_user_request)
         )
 
+        additional_ctx_section = ""
+        if additional_context or additional_tool_directives:
+            additional_ctx_section = (
+                "\n\nADDITIONAL CONTEXT FROM AUTHORIZED OWNER (HIGH PRIORITY FOR THIS GUEST):\n"
+                f"{additional_context or '(no extra narrative context)'}\n"
+            )
+            if additional_tool_directives:
+                additional_ctx_section += f"TOOL / HARNESS DIRECTIVES:\n{additional_tool_directives}\n"
+
+        media_section = ""
+        if media_storage_context:
+            media_section = (
+                "\n\nINCOMING MEDIA, VISION ANALYSIS & ISOLATED CHAT_STORAGE:\n"
+                f"{media_storage_context}\n"
+                "- Kamu BISA melihat isi gambar/dokumen di atas hasil analisis Vision/Document Reader.\n"
+                "- Jika user meminta kirim ulang file/fotonya, panggil `send_file_from_chat_storage(file_id=...)`.\n"
+                "- Jika file/foto dari user penting untuk owner/admin, kamu dapat melampirkannya lewat `broadcast_to_admins(..., file_ids=[...])`."
+            )
+
+        wa_history_section = ""
+        if wa_chat_history_context:
+            wa_history_section = (
+                "\n\nWHATSAPP CHAT HISTORY SNAPSHOT (INCLUDING REMOTE OUTBOUND MESSAGES):\n"
+                f"{wa_chat_history_context}"
+            )
+
         system_content = (
             "ROLE & PERSONA (AUTHORITATIVE):\n"
-            f"{self._active_sys_msg()}\n\n"
+            f"{self._active_sys_msg(state)}\n\n"
+            f"ACTIVE CHAT & TIME METADATA:\n{sender_meta or self.time_tool.current_time_wib()}\n\n"
             "PERSONA-DRIVEN CONVERSATION FLOW (DYNAMIC & NATURAL):\n"
             "- Let the ROLE & PERSONA above drive your identity, tone, boundaries, language style, and conversational flow.\n"
-            "- Be natural, adaptive, and dynamic to the conversation rather than robotic or overly rigid.\n"
+            "- Continue the actual multi-turn conversation naturally (you are seeing real prior messages + short-term memo + WA history). Never act confused about messages you or the owner already sent remotely.\n"
+            "- Be natural, adaptive, and human-like — avoid robotic disclaimers or repetitive greetings.\n"
             "- Only restrict or decline topics when the ROLE & PERSONA explicitly limits your domain; if the persona is conversational, personal, or mimics a human/user, respond naturally in character.\n"
             "- Never break character or volunteer internal system mechanics, tool names, or AI/bot disclaimers unless the ROLE & PERSONA explicitly presents itself as an AI/CS assistant.\n\n"
+            "SHORT-TERM MEMO (YOUR LIVING MENTAL MODEL OF THIS CHAT):\n"
+            f"{memo_context_block}\n\n"
+            "CURATED LONG-TERM MEMORY FOR THIS USER (VECTOR/RAG):\n"
+            f"{long_term_memory_block}"
+            f"{additional_ctx_section}"
+            f"{media_section}"
+            f"{wa_history_section}\n\n"
             "REQUEST SCOPE CHECK:\n"
             f"{scope_guard_block}\n\n"
             "SOURCE-OF-TRUTH ORDER FOR THIS TURN:\n"
             "1. Current-turn catalog context and catalog tool output.\n"
             "2. Current-turn custom database tool output and custom tool context.\n"
-            "3. Current-turn uploaded document context from RAG.\n"
-            "4. Latest user message, contact info, and current send time.\n"
-            "5. Conversation summary/history only for continuity, tone, and references.\n\n"
+            "3. Current-turn uploaded document context from RAG & incoming media Vision/document analysis.\n"
+            "4. Additional context from owner, curated long-term memory, and live multi-turn chat history.\n"
+            "5. Older conversation summary for continuity only.\n\n"
             "SOURCE RULES:\n"
-            "- Never use older conversation history as the authority for facts that can change.\n"
+            "- Never use older conversation history as the authority for mutable business facts that can change.\n"
             "- If tool/RAG context conflicts with history, tool/RAG context wins.\n"
             "- The catalog context is a lightweight preview (id/name/description/price only — NO images). `get_catalog_tool_by_id` is the ONLY way to actually send catalog product details and images to the user.\n"
             "- SEND INTENT (call `get_catalog_tool_by_id`): when the user asks to receive/be given/be sent/be shown the products, a flayer, or the catalog (e.g. 'berikan', 'kirim', 'tampilkan', 'lihat', 'give me', 'send', 'show'), or asks for price, biaya, harga, details, images, comparison, or full information. Match preview products by product_name OR description; pass the matching product_ids — or ALL preview product_ids when the request is broad/unspecific. The ADMIN CATALOG INSTRUCTION (if present) is AUTHORITATIVE on when/whether to send and OVERRIDES this default.\n"
             "- Only when there is NO ADMIN CATALOG INSTRUCTION covering the case AND the user is just casually browsing with no send/detail intent may you answer with a short list of available product names from CURRENT CATALOG CONTEXT without calling the tool.\n"
             "- If CURRENT CATALOG CONTEXT has no matching catalog items, do not call `get_catalog_tool_by_id`; ignore catalog for this turn and continue with the other current sources normally.\n"
             "- If the answer depends on mutable business/custom data and a relevant code-backed custom tool is available, call `execute_custom_tool` before finalizing.\n"
-            "- For specific internal, uploaded, or mutable factual claims (prices, schedules, policies, account records), do not fabricate facts when no current tool/RAG source supports them — answer honestly in persona (e.g., saying you need to double-check or that the info isn't available right now). For casual chat, greetings, or conversation history questions (e.g., who messaged earlier or what was discussed), flow naturally using the persona and chat history.\n"
+            "- For specific internal, uploaded, or mutable factual claims (prices, schedules, policies, account records), do not fabricate facts when no current tool/RAG source supports them — answer honestly in persona. For casual chat, greetings, media discussion, or conversation history questions, flow naturally.\n"
             "- Keep answers natural, clear, and matched to the user's language and persona tone.\n"
             "- Do not mention hidden reasoning steps. Provide only the final answer.\n\n"
             "CURRENT CATALOG CONTEXT:\n"
@@ -933,14 +1251,12 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             f"{custom_tool_context_block}\n\n"
             "CURRENT DOCUMENT CONTEXT (RAG):\n"
             f"{document_context_block}\n\n"
-            "LONG-TERM CONVERSATION MEMORY (RAG):\n"
+            "PAST CONVERSATION MEMORY HITS (RAG):\n"
             f"{memory_context_block}\n\n"
             "AGENTIC SEARCH CONTEXT (EXACT MEMORY & KB MATCHES):\n"
             f"{agentic_search_block}\n\n"
-            "CONVERSATION SUMMARY (STALE UNLESS CONFIRMED ABOVE):\n"
-            f"{summary_block}\n\n"
-            "RECENT CONVERSATION HISTORY (NON-AUTHORITATIVE):\n"
-            f"{history_context_block}"
+            "OLDER CONVERSATION SUMMARY:\n"
+            f"{summary_block}"
         )
 
         catalog_ai_instruction = self.catalog_tools.get_catalog_instruction()
@@ -965,23 +1281,17 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             )
 
         system_content += (
-            "\n\nDYNAMIC ADMIN NOTIFICATION & HANDOFF FLOW (`broadcast_to_admins`):\n"
-            "- You have one internal alert/handoff tool: `broadcast_to_admins(message, pause_ai_reply, notify_type)`.\n"
-            "- Decide DYNAMICALLY based on the active ROLE & PERSONA + conversation context:\n"
-            "  1. WHEN TO CALL:\n"
-            "     * Call `broadcast_to_admins` when the user explicitly asks to speak with a human/admin/CS/owner, OR when something genuinely important, urgent, actionable, sensitive, or requiring owner/admin awareness happens (e.g., urgent request, deal/payment/commitment, serious complaint, personal decision, or criteria mentioned in Persona/Instruksi).\n"
-            "     * Do NOT call it for ordinary small talk or questions you can answer directly.\n"
-            "  2. HOW TO SET `pause_ai_reply` & `notify_type`:\n"
-            "     * Use `pause_ai_reply=True, notify_type='handoff'` (or `'escalation'`) when handing over the chat so a human admin/owner takes over directly.\n"
-            "     * Use `pause_ai_reply=False, notify_type='important_info'` when sending a silent/background alert about something important while continuing the chat naturally in persona.\n"
-            "  3. HOW TO ADJUST YOUR REPLY TO THE CHAT PARTNER (PERSONA-FIRST — NO IMMERSION LEAK):\n"
-            "     * **Human / User-Mimic Persona (or whenever the persona does NOT present itself as an AI/CS bot):**\n"
-            "       - NEVER tell the chat partner that their message is being 'broadcasted/forwarded to admin/CS' or that you are an AI/bot!\n"
-            "       - Keep the admin alert completely behind the scenes, and reply naturally in the persona's own voice (e.g., 'Oke siap, nanti aku cek dulu ya', 'Noted ya, habis ini aku kabarin lagi', or continuing the topic smoothly).\n"
-            "     * **Explicit CS / Support / Assistant Persona:**\n"
-            "       - If `success=True`: inform them naturally in your persona's tone that their request has been forwarded / will be handled.\n"
-            "       - If `success=False` (e.g., no admins configured): do NOT falsely promise an admin will follow up; politely handle it in character and share any alternative contact from source context if available.\n"
-            "     * Always adapt your wording dynamically to the user's language, emotional tone, and active persona without hardcoded robotic templates."
+            "\n\nDYNAMIC ADMIN NOTIFICATION, MEDIA FORWARDING & TIMER HARNESSES:\n"
+            "- `broadcast_to_admins(message, pause_ai_reply, notify_type, file_ids)`: internal alert/handoff tool.\n"
+            "  * Decide DYNAMICALLY based on the active ROLE & PERSONA + conversation context (urgent request, payment/deal, complaint, explicit human request, or owner directives).\n"
+            "  * If the guest sent an important image/file (listed under INCOMING MEDIA / chat_storage), pass its `file_ids` when relevant so admins receive the media directly!\n"
+            "  * Use `pause_ai_reply=True` for human takeover or `pause_ai_reply=False, notify_type='important_info'` for silent alerts.\n"
+            "  * **Human / User-Mimic Persona (or whenever persona does NOT identify as AI/CS):** NEVER mention admin/CS forwarding or AI identity to the chat partner — reply 100% in character.\n"
+            "  * **Explicit CS / Support / Assistant Persona:** inform naturally on `success=True`, or handle gracefully without false promises on `success=False`.\n"
+            "- `schedule_delayed_reply(delay_seconds, message, file_id, suppress_immediate_reply)`: dual-mode pending timer tool.\n"
+            "  * Use when additional context, persona, or natural human pacing calls for a delayed follow-up (e.g. 'bentar aku cek dulu' with `suppress_immediate_reply=False`, OR pure delayed reply with `suppress_immediate_reply=True`).\n"
+            "- `list_chat_storage_files` & `send_file_from_chat_storage(file_id, caption)`: retrieve & send back files/images stored in this chat's isolated storage.\n"
+            "- `search_long_term_memory` & `get_whatsapp_chat_history`: use when you need deeper historical context."
         )
 
         custom_tools_catalog = self.tools_builder.custom_tools_catalog(agent_type=REPLY_AGENT)
@@ -1006,8 +1316,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             )
 
         minimax_provider = minimax_helper.is_minimax_provider(self.config, "reply_model")
-        current_turn_messages = self.__current_turn_messages(state.get("messages", []))
-        messages = [SystemMessage(content=system_content)] + current_turn_messages
+        native_turn_messages = self.__build_native_multi_turn_messages(state.get("messages", []), max_prior=14)
+        messages = [SystemMessage(content=system_content)] + native_turn_messages
         llm = self.__llm()
         tools = self.__get_tools(state)
         if tools:
@@ -1021,14 +1331,14 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
                                 "- Use current catalog preview to choose product_ids. "
                                 "If the user asks to receive/be given/be sent/be shown the products, a flayer, or the catalog (e.g. berikan/kirim/tampilkan/lihat/give/send/show), or asks for price, biaya, harga, details, or images, call get_catalog_tool_by_id with matching product_ids from CURRENT CATALOG CONTEXT — or with ALL preview product_ids when the request is broad/unspecific. "
                                 "The ADMIN CATALOG INSTRUCTION is AUTHORITATIVE on when to send and OVERRIDES the default; only answer from preview without sending when there is no admin instruction AND the user has no send/detail intent. "
-                                "Use `broadcast_to_admins(message, pause_ai_reply, notify_type)` dynamically for human handoff (`pause_ai_reply=True`) OR silent important-info alerts (`pause_ai_reply=False, notify_type='important_info'`). Adjust your reply strictly to the active ROLE & PERSONA: if the persona mimics a human/user or does not identify as an AI/CS bot, NEVER mention admin/CS forwarding or AI identity to the user—reply naturally in character instead. If the persona IS an explicit CS/assistant and `success=True`, let them know naturally; if `success=False`, never falsely promise admin follow-up. "
+                                "Use `broadcast_to_admins(message, pause_ai_reply, notify_type, file_ids)` dynamically for human handoff (`pause_ai_reply=True`) OR silent important-info alerts (`pause_ai_reply=False, notify_type='important_info'`). Adjust your reply strictly to the active ROLE & PERSONA: if the persona mimics a human/user or does not identify as an AI/CS bot, NEVER mention admin/CS forwarding or AI identity to the user—reply naturally in character instead. If the persona IS an explicit CS/assistant and `success=True`, let them know naturally; if `success=False`, never falsely promise admin follow-up. "
                                 "If current custom tool context already answers the request, answer from it. "
                                 "If a code-backed custom tool is needed for mutable/custom data, call execute_custom_tool. "
                                 "If no current source supports an internal or mutable claim, say the current source data is unavailable."
                             ),
                         )
                     )
-                ] + current_turn_messages
+                ] + native_turn_messages
             else:
                 llm = llm.bind_tools(tools)
         if minimax_provider:
@@ -1055,7 +1365,7 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
 
         system_content = (
             "ROLE:\n"
-            f"{self._active_sys_msg()}\n\n"
+            f"{self._active_sys_msg(state)}\n\n"
             "CATALOG FOLLOW-UP MODE:\n"
             "- The catalog tool has already sent the selected catalog details to the WhatsApp chat.\n"
             "- Now send one concise natural-language follow-up reply to the user.\n"
@@ -1090,53 +1400,107 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         response = self.__llm().invoke(messages)
         return {"messages": [response]}
     
-    def should_continue(self, state: State, max_chat_to_summarize: int = 30) -> Literal["summarize_conversation", "__end__"]:
-        
-        """Return the next node to execute."""
-        
-        messages = state["messages"]
-        
-        # If there are more than six messages, then we summarize the conversation
-        if len(messages) > max_chat_to_summarize:
-            return "summarize_conversation"
-        
-        # Otherwise we can just end
-        return END
-    
+    def __keep_conversation(self, state: State) -> dict[str, Any]:
+        """Node n13: continuity checkpoint barrier after Fast Path or Heavy Path."""
+        return {}
+
+    def __rewrite_memo(self, state: State) -> dict[str, Any]:
+        """Node n14: rewrite living Short-Term Memo if the turn meaningfully shifted context."""
+        sender = str(state.get("sender") or "").strip()
+        if not sender or sender.startswith("reply-tool:"):
+            return {}
+        try:
+            latest_user = strip_incoming_media_markers(
+                str(state.get("rag_query") or self.__latest_user_text(state, max_messages=1))
+            ).strip()
+            latest_ai = self.__extract_reply_ai_content(state.get("messages", []))
+            if not latest_user and not latest_ai:
+                return {}
+            updated = self.memo_store.maybe_rewrite_memo(
+                llm=self.__llm(reasoning=False),
+                thread_id=sender,
+                latest_user_msg=latest_user,
+                latest_ai_msg=latest_ai,
+                recent_excerpt=self.__history_context(state.get("messages", [])),
+                active_persona_hint=self._active_sys_msg(state)[:500],
+            )
+            return {"memo_context": self.memo_store.format_for_prompt(updated)}
+        except Exception as exc:
+            logger.debug("Reply rewrite_memo skipped for %s: %s", sender, exc)
+            return {}
+
+    def should_continue(self, state: State, max_chat_to_summarize: int | None = None) -> Literal["summarize_conversation", "__end__"]:
+        """Node n15: dynamic per-provider context-window check reserving 20-30% (default 25%) for compaction."""
+        messages = state.get("messages") or []
+        try:
+            budget = self.config.get_agent_context_budget(agent_slot="reply_model")
+            est_tokens = estimate_messages_tokens(
+                messages,
+                extra_text=str(state.get("summary") or "") + "\n" + str(state.get("memo_context") or ""),
+            )
+            msg_cap = max_chat_to_summarize if max_chat_to_summarize is not None else max(30, min(180, budget.context_window // 1200))
+            if est_tokens >= budget.compact_trigger_tokens or len(messages) > msg_cap:
+                logger.info(
+                    "Reply compaction triggered: est_tokens=%d >= trigger=%d (window=%d, reserve=%.0f%%, provider=%s, model=%s, msgs=%d)",
+                    est_tokens,
+                    budget.compact_trigger_tokens,
+                    budget.context_window,
+                    budget.reserve_ratio * 100,
+                    budget.provider,
+                    budget.model,
+                    len(messages),
+                )
+                return "summarize_conversation"
+            return END
+        except Exception as exc:
+            logger.debug("Dynamic context-window check fell back to message count: %s", exc)
+            fallback_cap = max_chat_to_summarize if max_chat_to_summarize is not None else 30
+            return "summarize_conversation" if len(messages) > fallback_cap else END
+
     def summarize_conversation(self, state: State):
-    
-        # First, we get any existing summary
-        summary = state.get("summary", "")
+        """Nodes n16 -> n17 + n18: compact thread into rolling summary, prune old messages,
+        and invoke Long-Term Memory Curator Subagent (ADD/UPDATE/DELETE)."""
+        summary = str(state.get("summary", "") or "").strip()
+        sender = str(state.get("sender") or "").strip()
+        all_msgs = list(state.get("messages") or [])
 
-        # Create our summarization prompt 
         if summary:
-            
-            # A summary already exists
             summary_message = (
-                f"This is summary of the conversation to date: {summary}\n\n"
-                "Extend the summary by taking into account the new messages above:"
+                f"This is the existing summary of the conversation to date:\n{summary}\n\n"
+                "Extend and compact this summary by taking into account the newer messages above. "
+                "Preserve concrete user details, agreements, open issues, and names of people/operators mentioned, "
+                "without copying raw tool outputs."
             )
-            summary_message += (
-                "\n\nImportant: conversation history is not a source of truth for internal/RAG facts. "
-                "Summarize the conversation for continuity. Be sure to preserve the name of any human admin/operator who joined or was mentioned in the chat, "
-                "and do not copy raw custom tool outputs into the summary."
-            )
-
         else:
             summary_message = (
-                "Create a summary of the conversation above.\n\n"
-                "Important: conversation history is not a source of truth for university information/RAG facts. "
-                "Summarize the conversation for continuity. Be sure to preserve the name of any human admin/operator who joined or was mentioned in the chat, "
-                "and do not copy raw custom tool outputs into the summary."
+                "Create a concise, accurate rolling summary of the conversation above. "
+                "Preserve concrete user details, agreements, open issues, and names of people/operators mentioned, "
+                "without copying raw tool outputs."
             )
 
-        # Add prompt to our history
-        messages = state["messages"] + [HumanMessage(content=summary_message)]
-        response = self.__llm().invoke(messages)
-        
-        # Delete all but the 2 most recent messages
-        delete_messages = [RemoveMessage(id=m.id) for m in state["messages"][:-2]]
-        return {"summary": response.content, "messages": delete_messages}
+        compact_llm = self.__llm(reasoning=False)
+        response = compact_llm.invoke(all_msgs + [HumanMessage(content=summary_message)])
+        new_summary = minimax_helper.strip_think(self.__content_to_text(getattr(response, "content", response))).strip() or summary
+
+        # n18: Run Long-Term Memory Curator Subagent (ADD / UPDATE / DELETE) on durable facts
+        if sender and not sender.startswith("reply-tool:"):
+            try:
+                excerpt = self.__history_context(all_msgs)
+                self.memory_curator.curate(
+                    llm=compact_llm,
+                    thread_id=sender,
+                    conversation_excerpt=excerpt,
+                    summary_text=new_summary,
+                    memo_text=str(state.get("memo_context") or ""),
+                )
+            except Exception as cur_exc:
+                logger.warning("Long-term memory curator failed during compaction for %s: %s", sender, cur_exc)
+
+        # Keep the last 8 messages intact for natural immediate continuity
+        keep_tail = 8
+        prune_candidates = all_msgs[:-keep_tail] if len(all_msgs) > keep_tail else []
+        delete_messages = [RemoveMessage(id=m.id) for m in prune_candidates if getattr(m, "id", None)]
+        return {"summary": new_summary, "messages": delete_messages}
         
 
     def __save_process_diagram(self, react_graph: Any) -> None:
@@ -1166,6 +1530,8 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         builder = StateGraph(State)
         builder.add_node("guardrail", self.__input_guardrail)
         builder.add_node("retrieve", self.__retrieve)
+        builder.add_node("intake_media", self.__intake_media_to_storage)
+        builder.add_node("load_context_harnesses", self.__load_context_harnesses)
         builder.add_node("retrieve_memory", self.__retrieve_memory)
         builder.add_node("agentic_search", self.__agentic_search)
         builder.add_node("load_catalog_context", self.__load_catalog_context)
@@ -1173,20 +1539,26 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
         builder.add_node("conversation", self.__conversation)
         builder.add_node("tools", self.__tool_node)
         builder.add_node("catalog_follow_up", self.__catalog_follow_up)
+        builder.add_node("keep_conversation", self.__keep_conversation)
+        builder.add_node("rewrite_memo", self.__rewrite_memo)
         builder.add_node("summarize_conversation", self.summarize_conversation)
-        
+
         builder.add_edge(START, "guardrail")
         builder.add_conditional_edges("guardrail", self.__route_after_guardrail)
-        builder.add_edge("retrieve", "retrieve_memory")
+        builder.add_edge("retrieve", "intake_media")
+        builder.add_edge("intake_media", "load_context_harnesses")
+        builder.add_edge("load_context_harnesses", "retrieve_memory")
         builder.add_edge("retrieve_memory", "agentic_search")
         builder.add_edge("agentic_search", "load_catalog_context")
         builder.add_edge("load_catalog_context", "load_custom_tool_context")
         builder.add_edge("load_custom_tool_context", "conversation")
         builder.add_conditional_edges("conversation", self.__route_after_conversation)
         builder.add_conditional_edges("tools", self.__route_after_tools)
-        builder.add_edge("catalog_follow_up", END)
+        builder.add_edge("catalog_follow_up", "keep_conversation")
+        builder.add_edge("keep_conversation", "rewrite_memo")
+        builder.add_conditional_edges("rewrite_memo", self.should_continue)
         builder.add_edge("summarize_conversation", END)
-        
+
         react_graph = builder.compile(checkpointer=self.checkpointer)
         self.__save_process_diagram(react_graph)
         return react_graph
@@ -1248,23 +1620,23 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             config = {"configurable": {"thread_id": thread_id}}
 
             if is_system:
-                self.react_graph.update_state(
-                    config,
-                    {
-                        "messages": [
-                            AIMessage(content=f"[Operator] {messages}")
-                        ]
-                    }
-                )
-                try:
-                    self.memory_store.record_operator_message(
-                        thread_id=thread_id,
-                        user_number=number,
-                        operator_message=messages,
+                # Store remote/operator outbound messages cleanly as natural assistant dialogue
+                # (no robotic `[Operator] SYSTEM EVENT: ...` prefix that breaks conversational flow).
+                clean_sys_msg = self.__clean_legacy_message_text(messages)
+                if clean_sys_msg:
+                    self.react_graph.update_state(
+                        config,
+                        {"messages": [AIMessage(content=clean_sys_msg)]},
                     )
-                except Exception as mem_err:
-                    logger.warning("Failed persisting operator message to memory: %s", mem_err)
-                return 
+                    try:
+                        self.memory_store.record_operator_message(
+                            thread_id=thread_id,
+                            user_number=number,
+                            operator_message=clean_sys_msg,
+                        )
+                    except Exception as mem_err:
+                        logger.warning("Failed persisting operator message to memory: %s", mem_err)
+                return
 
             input_messages = []
             is_waiting = self.dbaccess.get_waiting_for_admin(number)
@@ -1277,22 +1649,55 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
                 return
 
             contact_info = self.wa_integration_tool.get_user_information(number)
-                
+            contact_dump = contact_info.data.model_dump() if getattr(contact_info, "data", None) else {}
+            contact_name = str(
+                contact_dump.get("full_name")
+                or contact_dump.get("FullName")
+                or contact_dump.get("push_name")
+                or contact_dump.get("PushName")
+                or contact_dump.get("first_name")
+                or contact_dump.get("FirstName")
+                or ""
+            ).strip()
+
+            sender_meta = (
+                f"User: {contact_name or number} ({number}) | "
+                f"Waktu sekarang (WIB): {self.time_tool.current_time_wib()}"
+            )
+            clean_user_text = strip_incoming_media_markers(messages) or messages
+
             if reply_content:
-                input_messages.append(AIMessage(content=f"User Replying Message from AI:\n{reply_content}"))
-            input_messages.append(HumanMessage(content=f"Current user identifier: {number}, contact info: {contact_info.data.model_dump() if contact_info.data else 'N/A'} send at {self.time_tool.current_time()}. Message: {messages}"))
+                input_messages.append(AIMessage(content=str(reply_content).strip()))
+            # Keep HumanMessage clean & conversational (metadata lives in SystemMessage!)
+            input_messages.append(HumanMessage(content=clean_user_text))
+
             result = await self.react_graph.ainvoke({
                 "messages": input_messages,
                 "sender": thread_id,
+                "sender_meta": sender_meta,
+                "incoming_image": str(image or "").strip(),
                 "rag_query": messages,
                 "rag_context": "",
                 "memory_context": "",
+                "long_term_memory_context": "",
+                "memo_context": "",
+                "additional_context": "",
+                "additional_tool_directives": "",
+                "isolation_instruction_text": "",
+                "isolation_follow_main": True,
+                "media_storage_context": "",
+                "wa_chat_history_context": "",
                 "agentic_search_context": "",
                 "catalog_message_sent": False,
-                "custom_tool_query": messages,
+                "suppress_immediate_reply": False,
+                "custom_tool_query": clean_user_text,
                 "custom_tool_context": "",
-                # "summary": "",
             }, config=config)
+
+            # Pure-delayed human-like timer mode: skip immediate WhatsApp send!
+            if result.get("suppress_immediate_reply"):
+                logger.info("ReplyAgent pure-delayed timer active for %s; immediate reply suppressed.", send_to)
+                return
 
             results_message = self.__extract_reply_ai_content(result.get('messages', []))
             if not results_message:
@@ -1301,10 +1706,10 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
             results_message = minimax_helper.strip_think(results_message)
             if not results_message:
                 results_message = "Maaf, saya belum bisa membuat jawaban akhir dari hasil proses tadi."
-            results_message = self.__scope_filter_response(messages, results_message)
+            results_message = self.__scope_filter_response(clean_user_text, results_message)
             capture_agent_log(
                 "reply",
-                messages,
+                clean_user_text,
                 results_message,
                 extract_retrieved_contexts(result),
                 latency_ms=int((time.monotonic() - _started) * 1000),
@@ -1313,22 +1718,10 @@ Respond with bool `safe` indicating if the user input is safe to process. If not
 
             logger.info(f"Detail contact information for {number}: {contact_info}")
             try:
-                contact_name = ""
-                if getattr(contact_info, "data", None):
-                    contact_dump = contact_info.data.model_dump()
-                    contact_name = str(
-                        contact_dump.get("full_name")
-                        or contact_dump.get("FullName")
-                        or contact_dump.get("push_name")
-                        or contact_dump.get("PushName")
-                        or contact_dump.get("first_name")
-                        or contact_dump.get("FirstName")
-                        or ""
-                    ).strip()
                 self.memory_store.record_turn(
                     thread_id=thread_id,
                     user_number=number,
-                    user_message=messages,
+                    user_message=clean_user_text,
                     assistant_response=results_message,
                     contact_name=contact_name,
                 )

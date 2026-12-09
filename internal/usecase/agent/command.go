@@ -895,11 +895,12 @@ func (h *Agents) SendPendingMessageFromAgent(args CommandArgs) {
 		pending_msg.Message,
 		"",
 	)
-	recipientHistoryMessage := fmt.Sprintf(
-		"SYSTEM EVENT: The AI agent sent this WhatsApp message to this thread on behalf of %s.\nSent message:\n%s",
-		resolvedSender.String(),
-		pending_msg.Message,
-	)
+	// Inject the actual natural outbound message (not a robotic SYSTEM EVENT wrapper)
+	// so when the recipient replies, Reply Agent continues the conversation seamlessly.
+	recipientHistoryMessage := strings.TrimSpace(pending_msg.Message)
+	if recipientHistoryMessage == "" {
+		recipientHistoryMessage = fmt.Sprintf("[Sent message to %s]", pending_msg.PendingNumber)
+	}
 
 	senderReplyStatus, err := h.recordAgentHistory(
 		context.Background(),

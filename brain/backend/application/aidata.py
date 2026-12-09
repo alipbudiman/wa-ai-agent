@@ -8,9 +8,9 @@ from config.config import Config
 logger = logging.getLogger('uvicorn.error')
 
 class CheckAIData:
-    def __init__(self):
+    def __init__(self, reply_agent: ReplyAgentUsecase | None = None):
         self.data = Config()
-        self.reply_agent = ReplyAgentUsecase()
+        self.reply_agent = reply_agent or ReplyAgentUsecase()
 
     def execute(self) -> AIDataStatus:
         return AIDataStatus(

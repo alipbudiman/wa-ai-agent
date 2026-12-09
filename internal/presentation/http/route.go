@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/alipbudiman/wa-ai-agent.git/internal/config"
@@ -97,7 +99,7 @@ func contactInfoHandler(waClient ports.WhatsAppClient) gin.HandlerFunc {
 // @Failure 400 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
 // @Router /v1/message/send [post]
-func sendMessageHandler(waClient ports.WhatsAppClient, manager ports.Manager) gin.HandlerFunc {
+func sendMessageHandler(waClient ports.WhatsAppClient, manager ports.Manager, chatCompleter ports.ChatCompleter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req SendMessageRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -153,6 +155,13 @@ func sendMessageHandler(waClient ports.WhatsAppClient, manager ports.Manager) gi
 				OriginalMessage:    req.Message,
 				OutboundMessageID:  msgID,
 			})
+			// Keep recipient's Reply Agent conversation history synchronized naturally
+			// so replies to remotely-sent messages never lose context.
+			if chatCompleter != nil && strings.TrimSpace(req.Message) != "" {
+				go func(targetJID, outboundText string) {
+					_, _ = chatCompleter.InjectAIConversation(context.Background(), outboundText, targetJID)
+				}(receiverJID, req.Message)
+			}
 		}
 
 		SuccessHTTPResp(c, http.StatusOK, "message sent successfully", gin.H{"message_id": msgID})
@@ -170,7 +179,7 @@ func sendMessageHandler(waClient ports.WhatsAppClient, manager ports.Manager) gi
 // @Failure 400 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
 // @Router /v1/message/send-file [post]
-func sendFileHandler(waClient ports.WhatsAppClient, manager ports.Manager) gin.HandlerFunc {
+func sendFileHandler(waClient ports.WhatsAppClient, manager ports.Manager, chatCompleter ports.ChatCompleter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req SendFileRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -234,6 +243,11 @@ func sendFileHandler(waClient ports.WhatsAppClient, manager ports.Manager) gin.H
 				OriginalMessage:    summary,
 				OutboundMessageID:  msgID,
 			})
+			if chatCompleter != nil && summary != "" {
+				go func(targetJID, outboundSummary string) {
+					_, _ = chatCompleter.InjectAIConversation(context.Background(), outboundSummary, targetJID)
+				}(receiverJID, summary)
+			}
 		}
 
 		SuccessHTTPResp(c, http.StatusOK, "file sent successfully", gin.H{"message_id": msgID})
@@ -550,6 +564,85 @@ func updateBotBehaviorConfigV1Handler() gin.HandlerFunc {
 	}
 }
 
+func getChatHistoryV1Handler(manager ports.Manager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rawNumber := strings.TrimSpace(c.Param("number"))
+		if rawNumber == "" {
+			ErrorHTTPResp(c, http.StatusBadRequest, "number is required")
+			return
+		}
+		limit := 25
+		if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+			if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+				if parsed > 100 {
+					parsed = 100
+				}
+				limit = parsed
+			}
+		}
+
+		if manager == nil {
+			SuccessHTTPResp(c, http.StatusOK, "chat history retrieved", []any{})
+			return
+		}
+
+		allMsgs, err := manager.GetInboxMessages()
+		if err != nil {
+			ErrorHTTPResp(c, http.StatusInternalServerError, fmt.Sprintf("failed to load chat history: %v", err))
+			return
+		}
+
+		targetKey := cfg_struct.NormalizePhoneKey(rawNumber)
+		lowerRaw := strings.ToLower(rawNumber)
+		matched := make([]ports.InboxMessage, 0, limit)
+		for _, m := range allMsgs {
+			jidStr := strings.ToLower(strings.TrimSpace(m.JID.ToNonAD().String()))
+			numStr := strings.ToLower(strings.TrimSpace(m.Number))
+			msgKey := cfg_struct.NormalizePhoneKey(m.Number)
+			if msgKey == "" {
+				msgKey = cfg_struct.NormalizePhoneKey(jidStr)
+			}
+			if (targetKey != "" && msgKey == targetKey) || jidStr == lowerRaw || numStr == lowerRaw {
+				matched = append(matched, m)
+			}
+		}
+
+		sort.Slice(matched, func(i, j int) bool {
+			return matched[i].ReceivedAt < matched[j].ReceivedAt
+		})
+		if len(matched) > limit {
+			matched = matched[len(matched)-limit:]
+		}
+
+		items := make([]gin.H, 0, len(matched))
+		for _, m := range matched {
+			dir := "incoming"
+			if m.FromMe {
+				dir = "outgoing"
+			}
+			senderName := strings.TrimSpace(m.FullName)
+			if senderName == "" {
+				senderName = strings.TrimSpace(m.PushName)
+			}
+			if senderName == "" {
+				senderName = strings.TrimSpace(m.Number)
+			}
+			items = append(items, gin.H{
+				"msg_id":      m.MsgID,
+				"direction":   dir,
+				"from_me":     m.FromMe,
+				"sender_name": senderName,
+				"number":      m.Number,
+				"jid":         m.JID.ToNonAD().String(),
+				"message":     m.Message,
+				"received_at": m.ReceivedAt,
+			})
+		}
+
+		SuccessHTTPResp(c, http.StatusOK, "chat history retrieved", items)
+	}
+}
+
 func RouterV1(waClient ports.WhatsAppClient, manager ports.Manager, chatCompleter ports.ChatCompleter, cfg *config.Config, router *gin.Engine) *gin.Engine {
 	v1 := router.Group(BOT_ROUTE_BASE)
 	{
@@ -558,9 +651,10 @@ func RouterV1(waClient ports.WhatsAppClient, manager ports.Manager, chatComplete
 		v1.POST("/contact/check", checkNumbersHandler(waClient))
 		v1.GET("/contact/picture/:number", profilePictureHandler(waClient))
 		v1.POST("/contact/user-info", userInfoHandler(waClient))
-		v1.POST("/message/send", sendMessageHandler(waClient, manager))
+		v1.GET("/chat/history/:number", getChatHistoryV1Handler(manager))
+		v1.POST("/message/send", sendMessageHandler(waClient, manager, chatCompleter))
 		v1.POST("/message/broadcast", broadcastMessageHandler(waClient))
-		v1.POST("/message/send-file", sendFileHandler(waClient, manager))
+		v1.POST("/message/send-file", sendFileHandler(waClient, manager, chatCompleter))
 		v1.POST("/message/react", reactMessageHandler(waClient))
 		v1.POST("/message/edit", editMessageHandler(waClient))
 		v1.POST("/message/revoke", revokeMessageHandler(waClient))

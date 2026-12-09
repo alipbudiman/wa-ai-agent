@@ -893,6 +893,8 @@ class PeerRelayService:
         reply_count: int = 1,
         turns: list[dict[str, Any]] | None = None,
         now_utc: datetime | None = None,
+        media_path: str = "",
+        media_kind: str = "",
     ) -> dict[str, Any]:
         req_chat = (requester_chat_jid or "").strip()
         if not req_chat:
@@ -942,6 +944,20 @@ class PeerRelayService:
             requester_sender_jid=requester_sender_jid,
             body_text=body_text,
         )
+
+        # Forward guest image/file to the peer-relay requester when media is attached
+        clean_media = str(media_path or "").strip()
+        if clean_media and self.wa_integration is not None:
+            try:
+                self.wa_integration.request_send_file(
+                    req_chat,
+                    clean_media,
+                    caption=f"📎 Lampiran ({media_kind or 'media'}) dari {display_receiver}",
+                    sender=req_chat,
+                    hitl=False,
+                )
+            except Exception as media_exc:
+                logger.warning("PeerRelayService media forward to requester failed: %s", media_exc)
 
         logger.info(
             "PeerRelayService proactive_notify session=%s requester=%s receiver=%s delivered=%s",

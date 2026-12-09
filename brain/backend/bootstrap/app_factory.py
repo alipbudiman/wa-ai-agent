@@ -33,6 +33,7 @@ def _build_lifespan(
     chat_agent_usecase: ChatAgentUseCase,
     code_agent_usecase: AgentCodeUsecase,
     research_agent_usecase: ResearchAgentUsecase,
+    reply_agent_usecase: ReplyAgentUsecase | None = None,
 ):
     """Builds the FastAPI lifespan that owns the scheduled-tasks engine.
 
@@ -87,9 +88,22 @@ def _build_lifespan(
         except Exception as exc:
             logger.debug("KB embed startup wiring skipped: %s", exc)
 
+        # Start Reply Agent v2 delayed-message timer sub-processing worker
+        reply_timer = getattr(reply_agent_usecase, "timer_service", None)
+        if reply_timer is not None:
+            try:
+                reply_timer.start()
+            except Exception as exc:
+                logger.warning("ReplyTimerService could not start: %s", exc)
+
         try:
             yield
         finally:
+            if reply_timer is not None:
+                try:
+                    await reply_timer.stop()
+                except Exception as exc:
+                    logger.warning("ReplyTimerService stop error: %s", exc)
             if kb_worker is not None:
                 try:
                     kb_worker.stop(timeout=1.0)
@@ -112,6 +126,9 @@ def create_app() -> FastAPI:
     chat_agent_usecase = ChatAgentUseCase()
     code_agent_usecase = AgentCodeUsecase()
     research_agent_usecase = ResearchAgentUsecase()
+    # Share a single ReplyAgentUsecase instance across chat_agent, reply router,
+    # CheckAIData (inject-conversation), peer relay, and the delayed-reply timer worker.
+    reply_agent_usecase = getattr(chat_agent_usecase, "agent_reply", None) or ReplyAgentUsecase()
 
     app = FastAPI(
         title="Brain AI Agent API",
@@ -122,15 +139,15 @@ def create_app() -> FastAPI:
             chat_agent_usecase=chat_agent_usecase,
             code_agent_usecase=code_agent_usecase,
             research_agent_usecase=research_agent_usecase,
+            reply_agent_usecase=reply_agent_usecase,
         ),
     )
 
     app.include_router(create_health_router(CheckHealthUseCase()), prefix="/api/v1")
-    app.include_router(create_ai_data_router(CheckAIData()), prefix="/api/v1")
+    app.include_router(create_ai_data_router(CheckAIData(reply_agent=reply_agent_usecase)), prefix="/api/v1")
     app.include_router(create_chat_agent_router(chat_agent_usecase), prefix="/api/v1")
     app.include_router(create_chat_agent_code_router(code_agent_usecase), prefix="/api/v1")
     app.include_router(create_chat_agent_research_router(research_agent_usecase), prefix="/api/v1")
-    reply_agent_usecase = ReplyAgentUsecase()
     app.include_router(create_chat_agent_reply_router(reply_agent_usecase), prefix="/api/v1")
     app.include_router(create_langsmith_getlist_router(ReportUseCase()), prefix="/api/v1")
     app.include_router(create_langsmith_select_run_router(ReportUseCase()), prefix="/api/v1")

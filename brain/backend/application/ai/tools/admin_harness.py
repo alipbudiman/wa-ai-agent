@@ -37,6 +37,13 @@ from backend.application.ai.persona import (
 )
 from backend.application.ai.tools.dbaccess import DBAcess
 from backend.application.ai.tools.models import AdminData
+from backend.application.ai.memory.reply_memory_v2 import (
+    GuestControlStore,
+    LongTermMemoryStore,
+    MemoryCuratorSubagent,
+    ShortTermMemoStore,
+)
+from backend.application.media.chat_storage import IsolatedChatStorage
 from backend.application.ingestion.loader import DocumentLoader
 from backend.infrastructure.database.database import MongoDB
 from config.config import BASE_DIR
@@ -227,6 +234,81 @@ class RecommendBuildPersonaInput(BaseModel):
     )
 
 
+class ManageReplyAdditionalContextInput(BaseModel):
+    action: Literal["set", "get", "clear", "list"] = Field(
+        description="Action on per-guest additional context for Reply Agent."
+    )
+    guest_identifier: str = Field(
+        default="",
+        description="Guest phone number or JID (required for set/get/clear).",
+    )
+    guest_name: str = Field(default="", description="Optional guest display name.")
+    context: str = Field(
+        default="",
+        description="Additional context describing how Reply Agent should understand and behave with this guest (for action='set').",
+    )
+    tool_directives: str = Field(
+        default="",
+        description=(
+            "Optional directives on which tools/harnesses Reply Agent should use for this guest "
+            "(e.g., schedule_delayed_reply timer, catalog, broadcast_to_admins, custom tools, chat_storage)."
+        ),
+    )
+
+
+class ManageReplyIsolationInstructionInput(BaseModel):
+    action: Literal["set", "get", "clear", "list"] = Field(
+        description="Action on per-chat isolation_instruction for Reply Agent."
+    )
+    guest_identifier: str = Field(
+        default="",
+        description="Target guest phone number or JID (required for set/get/clear).",
+    )
+    guest_name: str = Field(default="", description="Optional guest display name.")
+    instruction: str = Field(
+        default="",
+        description="Per-chat isolation instruction text (for action='set').",
+    )
+    follow_main: bool | None = Field(
+        default=None,
+        description=(
+            "MANDATORY HITL: True to merge with main Reply Agent persona/instructions, "
+            "False to follow ONLY this isolation instruction. Leave None if user has NOT specified yet — "
+            "the tool will instruct you to ask the user first!"
+        ),
+    )
+    confirmed: bool = Field(
+        default=False,
+        description="MANDATORY HITL: Set True ONLY after the user explicitly confirmed the preview.",
+    )
+
+
+class ManageReplyMemoryStorageInput(BaseModel):
+    action: Literal[
+        "get_memo",
+        "clear_memo",
+        "list_long_term_memory",
+        "add_long_term_memory",
+        "update_long_term_memory",
+        "delete_long_term_memory",
+        "curate_long_term_memory",
+        "list_chat_files",
+        "get_context_budget",
+    ] = Field(description="Operation to inspect or curate Reply Agent v2 memory, storage, or context window budget.")
+    guest_identifier: str = Field(
+        default="",
+        description="Guest phone number or JID (required for all actions except get_context_budget).",
+    )
+    memory_id: str = Field(default="", description="Target memory_id for update/delete_long_term_memory.")
+    fact: str = Field(default="", description="Durable fact text for add/update_long_term_memory.")
+    category: str = Field(default="fact", description="Category: profile|preference|commitment|project|issue|fact.")
+    importance: str = Field(default="medium", description="Importance: high|medium.")
+    curation_notes: str = Field(
+        default="",
+        description="Optional context/excerpt for curate_long_term_memory subagent run.",
+    )
+
+
 class AdminHarnessTools:
     """Server-verified Access-Control harness exposing admin/config tools to Main Agent."""
 
@@ -246,6 +328,11 @@ class AdminHarnessTools:
         self._repo_root = (repo_root or Path(BASE_DIR)).resolve()
         self._loader_factory = loader_factory or (lambda collection_name: DocumentLoader(collection_name=collection_name))
         self._explicit_wa_api_base_url = (wa_api_base_url or "").strip().rstrip("/")
+        self.guest_controls = GuestControlStore()
+        self.memo_store = ShortTermMemoStore()
+        self.long_term_memory = LongTermMemoryStore()
+        self.memory_curator = MemoryCuratorSubagent(store=self.long_term_memory)
+        self.chat_storage = IsolatedChatStorage()
 
     def _resolve_wa_api_base_url(self) -> str:
         if self._explicit_wa_api_base_url:
@@ -1068,6 +1155,246 @@ class AdminHarnessTools:
             args_schema=RecommendBuildPersonaInput,
         )
 
+    # ------------------------------------------------------------------
+    # 6. Reply Agent v2 Per-Guest Controls (Additional Context, HITL Isolation, Memory/Storage)
+    # ------------------------------------------------------------------
+
+    def _run_manage_reply_additional_context(self, actor: str, params: ManageReplyAdditionalContextInput) -> str:
+        denied = self._require_authorized_access(actor, f"manage_reply_additional_context:{params.action}")
+        if denied:
+            return denied
+        try:
+            if params.action == "list":
+                items = self.guest_controls.list_all_controls(limit=30)
+                return json.dumps({"ok": True, "count": len(items), "controls": items}, ensure_ascii=False, default=str)
+            if not params.guest_identifier.strip():
+                return json.dumps({"ok": False, "error": "guest_identifier wajib diisi."}, ensure_ascii=False)
+            if params.action == "get":
+                doc = self.guest_controls.get_guest_controls(params.guest_identifier)
+                return json.dumps(
+                    {"ok": True, "guest_identifier": params.guest_identifier, "additional_context": doc.get("additional_context")},
+                    ensure_ascii=False,
+                    default=str,
+                )
+            if params.action == "clear":
+                cleared = self.guest_controls.clear_additional_context(params.guest_identifier, updated_by=f"chat:{actor}")
+                return json.dumps({"ok": True, "cleared": cleared, "guest_identifier": params.guest_identifier}, ensure_ascii=False)
+            saved = self.guest_controls.set_additional_context(
+                guest_identifier=params.guest_identifier,
+                context=params.context,
+                tool_directives=params.tool_directives,
+                guest_name=params.guest_name,
+                updated_by=f"chat:{actor}",
+            )
+            return json.dumps(
+                {"ok": True, "action": "set", "guest_controls": saved},
+                ensure_ascii=False,
+                default=str,
+            )
+        except Exception as exc:
+            logger.exception("manage_reply_additional_context failed: %s", exc)
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+
+    def make_manage_reply_additional_context_tool(self, actor: str) -> StructuredTool:
+        def _fn(
+            action: Literal["set", "get", "clear", "list"],
+            guest_identifier: str = "",
+            guest_name: str = "",
+            context: str = "",
+            tool_directives: str = "",
+        ) -> str:
+            return self._run_manage_reply_additional_context(
+                actor,
+                ManageReplyAdditionalContextInput(
+                    action=action,
+                    guest_identifier=guest_identifier,
+                    guest_name=guest_name,
+                    context=context,
+                    tool_directives=tool_directives,
+                ),
+            )
+
+        return StructuredTool.from_function(
+            func=_fn,
+            name="manage_reply_additional_context",
+            description=(
+                "Authenticated admin tool to set, inspect, list, or clear per-guest `additional_context` "
+                "(and tool/harness directives such as timer delayed send, catalog, custom tools, or escalation rules) "
+                "read by Reply Agent whenever that guest chats."
+            ),
+            args_schema=ManageReplyAdditionalContextInput,
+        )
+
+    def _run_manage_reply_isolation_instruction(self, actor: str, params: ManageReplyIsolationInstructionInput) -> str:
+        denied = self._require_authorized_access(actor, f"manage_reply_isolation_instruction:{params.action}")
+        if denied:
+            return denied
+        try:
+            if params.action == "list":
+                items = self.guest_controls.list_all_controls(limit=30)
+                return json.dumps({"ok": True, "count": len(items), "controls": items}, ensure_ascii=False, default=str)
+            if not params.guest_identifier.strip():
+                return json.dumps({"ok": False, "error": "guest_identifier wajib diisi."}, ensure_ascii=False)
+            if params.action == "get":
+                doc = self.guest_controls.get_guest_controls(params.guest_identifier)
+                return json.dumps(
+                    {"ok": True, "guest_identifier": params.guest_identifier, "isolation_instruction": doc.get("isolation_instruction")},
+                    ensure_ascii=False,
+                    default=str,
+                )
+            if params.action == "clear":
+                cleared = self.guest_controls.clear_isolation_instruction(params.guest_identifier, updated_by=f"chat:{actor}")
+                return json.dumps({"ok": True, "cleared": cleared, "guest_identifier": params.guest_identifier}, ensure_ascii=False)
+            res = self.guest_controls.set_isolation_instruction_with_hitl(
+                guest_identifier=params.guest_identifier,
+                instruction=params.instruction,
+                follow_main=params.follow_main,
+                confirmed=params.confirmed,
+                guest_name=params.guest_name,
+                updated_by=f"chat:{actor}",
+            )
+            return json.dumps(res, ensure_ascii=False, default=str)
+        except Exception as exc:
+            logger.exception("manage_reply_isolation_instruction failed: %s", exc)
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+
+    def make_manage_reply_isolation_instruction_tool(self, actor: str) -> StructuredTool:
+        def _fn(
+            action: Literal["set", "get", "clear", "list"],
+            guest_identifier: str = "",
+            guest_name: str = "",
+            instruction: str = "",
+            follow_main: bool | None = None,
+            confirmed: bool = False,
+        ) -> str:
+            return self._run_manage_reply_isolation_instruction(
+                actor,
+                ManageReplyIsolationInstructionInput(
+                    action=action,
+                    guest_identifier=guest_identifier,
+                    guest_name=guest_name,
+                    instruction=instruction,
+                    follow_main=follow_main,
+                    confirmed=confirmed,
+                ),
+            )
+
+        return StructuredTool.from_function(
+            func=_fn,
+            name="manage_reply_isolation_instruction",
+            description=(
+                "Authenticated HITL tool to set, inspect, list, or clear per-chat `isolation_instruction` "
+                "(`{'instruction': str, 'follow_main': bool}`) for Reply Agent. "
+                "CRITICAL HITL RULE: Never guess `follow_main`! If the user hasn't explicitly stated whether to merge "
+                "with main instruction (`follow_main=True`) or isolate exclusively (`follow_main=False`), pass `follow_main=None` "
+                "and ask the user first. Always show the preview and ask for explicit confirmation before calling with `confirmed=True`."
+            ),
+            args_schema=ManageReplyIsolationInstructionInput,
+        )
+
+    def _run_manage_reply_memory_storage(self, actor: str, params: ManageReplyMemoryStorageInput) -> str:
+        denied = self._require_authorized_access(actor, f"manage_reply_memory_and_storage:{params.action}")
+        if denied:
+            return denied
+        try:
+            if params.action == "get_context_budget":
+                from config.config import Config
+
+                cfg = Config()
+                budgets = {
+                    slot: cfg.get_agent_context_budget(agent_slot=slot).__dict__
+                    for slot in ("reply_model", "agent_model", "research_model", "agent_code_model")
+                }
+                return json.dumps({"ok": True, "context_budgets": budgets}, ensure_ascii=False, default=str)
+
+            gid = params.guest_identifier.strip()
+            if not gid:
+                return json.dumps({"ok": False, "error": "guest_identifier wajib diisi."}, ensure_ascii=False)
+
+            if params.action == "get_memo":
+                return json.dumps({"ok": True, "memo": self.memo_store.get_memo(gid)}, ensure_ascii=False, default=str)
+            if params.action == "clear_memo":
+                return json.dumps({"ok": True, "cleared": self.memo_store.clear_memo(gid)}, ensure_ascii=False)
+            if params.action == "list_long_term_memory":
+                items = self.long_term_memory.list_memories(gid, limit=30)
+                return json.dumps({"ok": True, "count": len(items), "memories": items}, ensure_ascii=False, default=str)
+            if params.action == "add_long_term_memory":
+                rec = self.long_term_memory.add_memory(
+                    thread_id=gid, fact=params.fact, category=params.category, importance=params.importance, source=f"admin:{actor}"
+                )
+                return json.dumps({"ok": True, "memory": rec}, ensure_ascii=False, default=str)
+            if params.action == "update_long_term_memory":
+                rec = self.long_term_memory.update_memory(
+                    thread_id=gid, memory_id=params.memory_id, fact=params.fact, category=params.category, importance=params.importance
+                )
+                return json.dumps({"ok": rec is not None, "memory": rec}, ensure_ascii=False, default=str)
+            if params.action == "delete_long_term_memory":
+                ok = self.long_term_memory.delete_memory(thread_id=gid, memory_id=params.memory_id)
+                return json.dumps({"ok": ok, "memory_id": params.memory_id}, ensure_ascii=False)
+            if params.action == "curate_long_term_memory":
+                from backend.application.ai.ai import AI
+
+                memo = self.memo_store.format_for_prompt(self.memo_store.get_memo(gid))
+                res = self.memory_curator.curate(
+                    llm=AI().LLM(reasoning=False),
+                    thread_id=gid,
+                    conversation_excerpt=params.curation_notes,
+                    memo_text=memo,
+                )
+                return json.dumps({"ok": True, "curation": res}, ensure_ascii=False, default=str)
+            if params.action == "list_chat_files":
+                files = self.chat_storage.list_chat_files(gid, limit=25)
+                return json.dumps({"ok": True, "count": len(files), "files": files}, ensure_ascii=False, default=str)
+
+            return json.dumps({"ok": False, "error": f"Unknown action: {params.action}"}, ensure_ascii=False)
+        except Exception as exc:
+            logger.exception("manage_reply_memory_and_storage failed: %s", exc)
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+
+    def make_manage_reply_memory_storage_tool(self, actor: str) -> StructuredTool:
+        def _fn(
+            action: Literal[
+                "get_memo",
+                "clear_memo",
+                "list_long_term_memory",
+                "add_long_term_memory",
+                "update_long_term_memory",
+                "delete_long_term_memory",
+                "curate_long_term_memory",
+                "list_chat_files",
+                "get_context_budget",
+            ],
+            guest_identifier: str = "",
+            memory_id: str = "",
+            fact: str = "",
+            category: str = "fact",
+            importance: str = "medium",
+            curation_notes: str = "",
+        ) -> str:
+            return self._run_manage_reply_memory_storage(
+                actor,
+                ManageReplyMemoryStorageInput(
+                    action=action,
+                    guest_identifier=guest_identifier,
+                    memory_id=memory_id,
+                    fact=fact,
+                    category=category,
+                    importance=importance,
+                    curation_notes=curation_notes,
+                ),
+            )
+
+        return StructuredTool.from_function(
+            func=_fn,
+            name="manage_reply_memory_and_storage",
+            description=(
+                "Authenticated admin tool to inspect/curate Reply Agent v2 per-guest Short-Term Memo, "
+                "Long-Term Vector Memory (CRUD + LLM Memory Curator Subagent), isolated chat_storage files, "
+                "and dynamic per-provider context window budgets."
+            ),
+            args_schema=ManageReplyMemoryStorageInput,
+        )
+
     def make_all_tools(self, actor: str) -> list[StructuredTool]:
         return [
             self.make_manage_reply_admins_tool(actor=actor),
@@ -1075,4 +1402,7 @@ class AdminHarnessTools:
             self.make_manage_bot_config_tool(actor=actor),
             self.make_manage_agent_persona_tool(actor=actor),
             self.make_recommend_and_build_persona_tool(actor=actor),
+            self.make_manage_reply_additional_context_tool(actor=actor),
+            self.make_manage_reply_isolation_instruction_tool(actor=actor),
+            self.make_manage_reply_memory_storage_tool(actor=actor),
         ]

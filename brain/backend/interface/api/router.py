@@ -962,6 +962,8 @@ class ProactiveRelayNotifyRequest(BaseModel):
     reply_text: str
     reply_count: int = 1
     turns: list[dict] = Field(default_factory=list)
+    media_path: str = ""
+    media_kind: str = ""
 
 
 def create_peer_relay_router(chat_agent: ChatAgentUseCase, reply_agent: ReplyAgentUsecase) -> APIRouter:
@@ -997,6 +999,8 @@ def create_peer_relay_router(chat_agent: ChatAgentUseCase, reply_agent: ReplyAge
             reply_text=req.reply_text,
             reply_count=req.reply_count,
             turns=req.turns,
+            media_path=req.media_path,
+            media_kind=req.media_kind,
         )
 
     return router

@@ -130,6 +130,11 @@ class MongoDB:
     SCHEDULED_RUN_TTL_SECONDS = int(os.getenv('SCHEDULED_RUN_TTL_SECONDS', (3600 * 24) * 30))
     # Reply agent conversation memory + multi-provider KB index collections
     REPLY_CONVERSATION_MEMORY_COLLECTION = "reply_conversation_memory"
+    REPLY_LONG_TERM_MEMORY_COLLECTION = "reply_long_term_memory"
+    REPLY_SHORT_TERM_MEMO_COLLECTION = "reply_short_term_memo"
+    REPLY_GUEST_CONTROLS_COLLECTION = "reply_guest_controls"
+    REPLY_CHAT_STORAGE_COLLECTION = "reply_chat_storage"
+    REPLY_DELAYED_MESSAGES_COLLECTION = "reply_delayed_messages"
     AGENT_PERSONAS_COLLECTION = "agent_personas"
     KB_CHUNKS_PREFIX = "kb_chunks_"
     KB_VECTOR_PREFIX = "kb_vec_"

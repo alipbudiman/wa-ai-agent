@@ -36,6 +36,8 @@ type proactiveRelayNotifyPayload struct {
 	ReplyText          string                     `json:"reply_text"`
 	ReplyCount         int                        `json:"reply_count"`
 	Turns              []cfg_struct.PeerRelayTurn `json:"turns,omitempty"`
+	MediaPath          string                     `json:"media_path,omitempty"`
+	MediaKind          string                     `json:"media_kind,omitempty"`
 }
 
 type proactiveRelayNotifyResponse struct {
@@ -265,7 +267,37 @@ func (h *Agents) HandlePeerRelayIncoming(v *events.Message, incomingText string)
 	return notified
 }
 
+func extractIncomingMediaTag(text string) (string, string) {
+	idx := strings.Index(strings.ToLower(text), "[incoming_media:")
+	if idx < 0 {
+		return "", ""
+	}
+	sub := text[idx:]
+	end := strings.Index(sub, "]")
+	if end < 0 {
+		return "", ""
+	}
+	body := sub[len("[incoming_media:"):end]
+	var mediaKind, mediaPath string
+	for _, part := range strings.Split(body, "|") {
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(kv[0]))
+		v := strings.TrimSpace(kv[1])
+		switch k {
+		case "kind":
+			mediaKind = v
+		case "path":
+			mediaPath = v
+		}
+	}
+	return mediaPath, mediaKind
+}
+
 func (h *Agents) notifyPeerRelayProactively(sess cfg_struct.PeerRelaySession, receiverName, replyText string) bool {
+	mediaPath, mediaKind := extractIncomingMediaTag(replyText)
 	payload := proactiveRelayNotifyPayload{
 		SessionID:          sess.SessionID,
 		RequesterChatJID:   sess.RequesterChatJID,
@@ -276,6 +308,8 @@ func (h *Agents) notifyPeerRelayProactively(sess cfg_struct.PeerRelaySession, re
 		ReplyText:          replyText,
 		ReplyCount:         sess.ReplyCount,
 		Turns:              sess.Turns,
+		MediaPath:          mediaPath,
+		MediaKind:          mediaKind,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

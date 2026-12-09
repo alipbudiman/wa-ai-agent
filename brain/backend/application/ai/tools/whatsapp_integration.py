@@ -753,12 +753,34 @@ class WhatsAppIntegration:
             logger.error(f"Error storing AI message to inbox for number '{sender_identifier}': {e}")
             return {"success": False, "message": f"failed to store AI message to inbox: {e}", "data": None}
 
+    def get_chat_history(self, number: str, limit: int = 25) -> list[dict]:
+        """Fetch chronological WhatsApp chat history from Go WA Bot inbox store."""
+        clean_num = (number or "").strip()
+        if not clean_num:
+            return []
+        try:
+            safe_limit = max(1, min(100, int(limit)))
+            resp = requests.get(
+                f"{self.__get_self_url()}chat/history/{quote(clean_num, safe='')}",
+                params={"limit": safe_limit},
+                timeout=15,
+            )
+            if not resp.ok:
+                return []
+            payload = resp.json()
+            data = payload.get("data") if isinstance(payload, dict) else None
+            return data if isinstance(data, list) else []
+        except Exception as exc:
+            logger.debug("WhatsAppIntegration.get_chat_history skipped for %s: %s", clean_num, exc)
+            return []
+
     def requests_broadcast_to_admins(
         self,
         client_number: str,
         message: str,
         pause_ai_reply: bool = True,
         notify_type: str = "escalation",
+        file_paths: list[str] | None = None,
     ):
         """Broadcast an alert/escalation to all configured admin contacts.
 
@@ -830,6 +852,21 @@ class WhatsAppIntegration:
                 )
             else:
                 sent_count += 1
+                # Dynamically forward any attached guest media/files to this admin
+                for fpath in (file_paths or []):
+                    clean_fp = str(fpath or "").strip()
+                    if not clean_fp:
+                        continue
+                    try:
+                        self.request_send_file(
+                            admin_number,
+                            clean_fp,
+                            caption=f"📎 Lampiran dari {client_number}",
+                            sender=admin_number,
+                            hitl=False,
+                        )
+                    except Exception as fwd_exc:
+                        logger.warning("Failed forwarding attachment '%s' to admin '%s': %s", clean_fp, admin_number, fwd_exc)
 
         paused_ai_reply = False
         if sent_count > 0 and should_pause:
@@ -853,25 +890,34 @@ class WhatsAppIntegration:
             on_hold=False,
         )
 
-    def broadcast_to_admins(self, client_number: str):
-        """Broadcast an escalation or silent important alert to configured admin contacts."""
+    def broadcast_to_admins(self, client_number: str, chat_storage=None):
+        """Broadcast an escalation or silent important alert (optionally forwarding guest files) to configured admins."""
         def _broadcast(
             message: str,
             pause_ai_reply: bool = True,
             notify_type: str = "escalation",
+            file_ids: list[str] | None = None,
         ) -> SendMessageResponse:
+            resolved_paths: list[str] = []
+            if file_ids and chat_storage is not None:
+                try:
+                    resolved_paths = chat_storage.resolve_file_paths_for_chat(client_number, list(file_ids))
+                except Exception as exc:
+                    logger.warning("Failed resolving chat_storage file_ids for admin broadcast: %s", exc)
             return self.requests_broadcast_to_admins(
                 client_number,
                 message,
                 pause_ai_reply=pause_ai_reply,
                 notify_type=notify_type,
+                file_paths=resolved_paths,
             )
 
         return StructuredTool.from_function(
             func=_broadcast,
             name="broadcast_to_admins",
             description=(
-                "Send an internal alert or escalation to configured admins/owner. "
+                "Send an internal alert or escalation to configured admins/owner (optionally forwarding guest "
+                "images/files via `file_ids` from chat_storage when relevant). "
                 "Supports both full human handoff (pause_ai_reply=True, notify_type='handoff'|'escalation') "
                 "and silent important-info relay (pause_ai_reply=False, notify_type='important_info') "
                 "so the LLM can adjust its user-facing response dynamically according to the active persona "
