@@ -36,6 +36,16 @@ type Agents struct {
 	config        config.Config
 	chatCompleter ports.ChatCompleter
 	chatLocks     sync.Map
+
+	// Bulk Receive (per-chat message batching pipeline, modeled after reference channel/wa/bot.py)
+	bulkMu                    sync.Mutex
+	bulkPipelines             map[string]*bulkChatPipeline
+	bulkCollectWindowOverride time.Duration
+	bulkIdleTimeoutOverride   time.Duration
+	bulkConfigProvider        func() cfg_struct.BotBehaviorConfigDB
+	bulkAuthorizedDispatch    func(v *events.Message, text string)
+	bulkAutoReplyDispatch     func(v *events.Message, resolvedSender types.JID, text string) error
+	bulkPeerRelayDispatch     func(v *events.Message, text string)
 }
 
 func NewAgents(waclient ports.WhatsAppClient, responder ports.AgentResponder, manager ports.Manager, chatCompleter ports.ChatCompleter, config config.Config) (*Agents, error) {
@@ -241,7 +251,7 @@ func (h *Agents) wrapNoAccessHandler(v *events.Message, content InboxContent) bo
 		if continueAutoReply {
 			replyDone := make(chan Result, 1)
 			go func() {
-				err := h.autoReplyAIHandler(v, resolvedSender, content.String())
+				err := h.enqueueAutoReplyTurn(v, resolvedSender, content.String())
 				if err != nil {
 					replyDone <- Result{Err: err}
 					return
@@ -442,21 +452,22 @@ func (h *Agents) HandleMessageEvent(v *events.Message) {
 		}
 		if contacts := h.procContactsArrayMessage(v); len(contacts) > 0 {
 			formatted := contactCardsArrayStringFormat(contacts)
-			go h.HandlePeerRelayIncoming(v, formatted)
+			h.enqueuePeerRelayTurn(v, formatted)
 			if !h.wrapNoAccessHandler(v, InboxContent{
 				Message: formatted,
 			}) {
-				h.ChatHandler(v, formatted)
+				h.enqueueAuthorizedTurn(v, formatted)
 				log.Printf("processed contacts array (%d) from %s", len(contacts), v.Info.Chat.String())
 			}
 			return
 		}
 		if contact_info := h.procContactMessage(v); contact_info != nil {
-			go h.HandlePeerRelayIncoming(v, contactCardStringFormat(contact_info))
+			formattedContact := contactCardStringFormat(contact_info)
+			h.enqueuePeerRelayTurn(v, formattedContact)
 			if !h.wrapNoAccessHandler(v, InboxContent{
 				ContactInfo: *contact_info,
 			}) {
-				h.ChatHandler(v, contactCardStringFormat(contact_info))
+				h.enqueueAuthorizedTurn(v, formattedContact)
 				log.Printf("processed contact message from %s", v.Info.Chat.String())
 			}
 			return
@@ -475,7 +486,7 @@ func (h *Agents) HandleMessageEvent(v *events.Message) {
 				return
 			}
 			// Peer-to-Peer Proactive Relay: runs BY DEFAULT even when auto-reply-config is OFF.
-			go h.HandlePeerRelayIncoming(v, text)
+			h.enqueuePeerRelayTurn(v, text)
 			if !h.wrapNoAccessHandler(v, InboxContent{
 				Message: text,
 			}) {

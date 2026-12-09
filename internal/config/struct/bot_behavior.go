@@ -25,6 +25,11 @@ const (
 
 	HITLModeManual string = "manual"
 	HITLModeAuto   string = "auto"
+
+	BulkReceiveScopeAll            string = "all"
+	BulkReceiveScopeReplyOnly      string = "reply_only"
+	BulkReceiveScopeAuthorizedOnly string = "authorized_only"
+	DefaultBulkReceiveWindowSec    int    = 7
 )
 
 type BotBehaviorConfigDB struct {
@@ -44,6 +49,9 @@ type BotBehaviorConfigDB struct {
 	PollDefaultTimeoutMinutes int    `bson:"poll_default_timeout_minutes" json:"poll_default_timeout_minutes"`
 	DefaultGroupMemberHITL    string `bson:"default_group_member_hitl" json:"default_group_member_hitl"`
 	DefaultGroupSettingsHITL  string `bson:"default_group_settings_hitl" json:"default_group_settings_hitl"`
+	BulkReceiveEnabled        bool   `bson:"bulk_receive_enabled" json:"bulk_receive_enabled"`
+	BulkReceiveWindowSeconds  int    `bson:"bulk_receive_window_seconds" json:"bulk_receive_window_seconds"`
+	BulkReceiveScope          string `bson:"bulk_receive_scope" json:"bulk_receive_scope"`
 }
 
 func DefaultBotBehaviorConfig() BotBehaviorConfigDB {
@@ -64,6 +72,9 @@ func DefaultBotBehaviorConfig() BotBehaviorConfigDB {
 		PollDefaultTimeoutMinutes: 5,
 		DefaultGroupMemberHITL:    HITLModeManual,
 		DefaultGroupSettingsHITL:  HITLModeManual,
+		BulkReceiveEnabled:        true,
+		BulkReceiveWindowSeconds:  DefaultBulkReceiveWindowSec,
+		BulkReceiveScope:          BulkReceiveScopeAll,
 	}
 }
 
@@ -135,6 +146,16 @@ func NormalizeBotBehaviorConfig(cfg BotBehaviorConfigDB) BotBehaviorConfigDB {
 		cfg.DefaultGroupSettingsHITL = def.DefaultGroupSettingsHITL
 	}
 
+	if cfg.BulkReceiveWindowSeconds <= 0 || cfg.BulkReceiveWindowSeconds > 30 {
+		cfg.BulkReceiveWindowSeconds = def.BulkReceiveWindowSeconds
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.BulkReceiveScope)) {
+	case BulkReceiveScopeAll, BulkReceiveScopeReplyOnly, BulkReceiveScopeAuthorizedOnly:
+		cfg.BulkReceiveScope = strings.ToLower(strings.TrimSpace(cfg.BulkReceiveScope))
+	default:
+		cfg.BulkReceiveScope = def.BulkReceiveScope
+	}
+
 	return cfg
 }
 
@@ -162,6 +183,13 @@ func GetBotBehaviorConfig() BotBehaviorConfigDB {
 			)
 		}
 		return def
+	}
+	// Seamless migration for legacy docs saved before bulk_receive fields existed:
+	// when both window and scope are zero/empty, enable bulk receive by default.
+	if cfg.BulkReceiveWindowSeconds == 0 && strings.TrimSpace(cfg.BulkReceiveScope) == "" {
+		cfg.BulkReceiveEnabled = def.BulkReceiveEnabled
+		cfg.BulkReceiveWindowSeconds = def.BulkReceiveWindowSeconds
+		cfg.BulkReceiveScope = def.BulkReceiveScope
 	}
 	return NormalizeBotBehaviorConfig(cfg)
 }
@@ -193,6 +221,9 @@ func UpdateBotBehaviorConfig(cfg BotBehaviorConfigDB) (BotBehaviorConfigDB, erro
 		"poll_default_timeout_minutes": normalized.PollDefaultTimeoutMinutes,
 		"default_group_member_hitl":    normalized.DefaultGroupMemberHITL,
 		"default_group_settings_hitl":  normalized.DefaultGroupSettingsHITL,
+		"bulk_receive_enabled":         normalized.BulkReceiveEnabled,
+		"bulk_receive_window_seconds":  normalized.BulkReceiveWindowSeconds,
+		"bulk_receive_scope":           normalized.BulkReceiveScope,
 	}
 
 	res, err := databases.MongoManager.UpdateOne(alias, dbName, BOT_CONFIG_COLLECTION_NAME, filter, bson.M{"$set": updateFields})

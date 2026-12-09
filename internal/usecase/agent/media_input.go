@@ -413,12 +413,12 @@ func (h *Agents) handleIncomingMediaEvent(v *events.Message) bool {
 			log.Printf("voice note transcription failed for %s: %v", artifact.FilePath, sttErr)
 			prompt := formatMediaPrompt(artifact, "[User sent an audio/voice note, automatic transcription unavailable]")
 			if !h.wrapNoAccessHandler(v, InboxContent{Message: prompt}) {
-				h.ChatHandler(v, prompt)
+				h.enqueueAuthorizedTurn(v, prompt)
 			}
 			return true
 		}
 		log.Printf("transcribed voice note from %s: %s", v.Info.Chat.String(), transcript)
-		go h.HandlePeerRelayIncoming(v, "[Voice Note] "+transcript)
+		h.enqueuePeerRelayTurn(v, "[Voice Note] "+transcript)
 		if !h.wrapNoAccessHandler(v, InboxContent{Message: transcript}) {
 			h.procTextMessage(v, transcript)
 		}
@@ -464,9 +464,9 @@ func (h *Agents) handleIncomingMediaEvent(v *events.Message) bool {
 	}
 
 	prompt := formatMediaPrompt(artifact, extraContext)
-	go h.HandlePeerRelayIncoming(v, prompt)
+	h.enqueuePeerRelayTurn(v, prompt)
 	if !h.wrapNoAccessHandler(v, InboxContent{Message: prompt}) {
-		h.ChatHandler(v, prompt)
+		h.enqueueAuthorizedTurn(v, prompt)
 	}
 	return true
 }

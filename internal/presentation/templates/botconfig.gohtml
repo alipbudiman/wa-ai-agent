@@ -517,6 +517,36 @@
 						</div>
 					</section>
 				</div>
+
+				<!-- 5. Bulk Receive (Message Batching / Debounce) -->
+				<div class="col-12">
+					<section class="panel p-4">
+						<div class="mono-label mb-2">[ 05 ] Bulk Receive (Per-Chat Message Batching)</div>
+						<p class="section-desc mb-3">Mengumpulkan pesan beruntun (burst) dari chat yang sama selama jendela tunggu sebelum diproses AI sekaligus dalam 1 turn. Slash command (<code>/help</code>, <code>/send</code>, dll) tetap diproses instan tanpa delay.</p>
+
+						<div class="row g-3 align-items-end">
+							<div class="col-md-4">
+								<div class="form-check form-switch mb-2">
+									<input class="form-check-input" type="checkbox" id="bulkReceiveEnabled" />
+									<label class="form-check-label fw-semibold" for="bulkReceiveEnabled">Enable Bulk Receive</label>
+								</div>
+								<div class="section-desc">Aktif by default (meniru per-chat pipeline 7 detik).</div>
+							</div>
+							<div class="col-md-4">
+								<label for="bulkReceiveWindowSeconds" class="form-label">Collect Window (detik, 1–30)</label>
+								<input id="bulkReceiveWindowSeconds" type="number" min="1" max="30" class="form-control" />
+							</div>
+							<div class="col-md-4">
+								<label for="bulkReceiveScope" class="form-label">Bulk Receive Scope</label>
+								<select id="bulkReceiveScope" class="form-select">
+									<option value="all">All (Main Agent + Reply Agent + Peer Relay)</option>
+									<option value="reply_only">Reply Only (External Guest &amp; Peer Relay)</option>
+									<option value="authorized_only">Authorized Only (Main Agent)</option>
+								</select>
+							</div>
+						</div>
+					</section>
+				</div>
 			</form>
 		</div>
 
@@ -703,6 +733,9 @@
 			document.getElementById("pollDefaultTimeoutMinutes").value = cfg.poll_default_timeout_minutes || 5;
 			document.getElementById("defaultGroupMemberHITL").value = cfg.default_group_member_hitl || "manual";
 			document.getElementById("defaultGroupSettingsHITL").value = cfg.default_group_settings_hitl || "manual";
+			document.getElementById("bulkReceiveEnabled").checked = cfg.bulk_receive_enabled !== undefined ? Boolean(cfg.bulk_receive_enabled) : true;
+			document.getElementById("bulkReceiveWindowSeconds").value = cfg.bulk_receive_window_seconds || 7;
+			document.getElementById("bulkReceiveScope").value = cfg.bulk_receive_scope || "all";
 		}
 
 		function collectConfig() {
@@ -722,6 +755,9 @@
 				poll_default_timeout_minutes: parseInt(document.getElementById("pollDefaultTimeoutMinutes").value, 10) || 5,
 				default_group_member_hitl: document.getElementById("defaultGroupMemberHITL").value,
 				default_group_settings_hitl: document.getElementById("defaultGroupSettingsHITL").value,
+				bulk_receive_enabled: document.getElementById("bulkReceiveEnabled").checked,
+				bulk_receive_window_seconds: parseInt(document.getElementById("bulkReceiveWindowSeconds").value, 10) || 7,
+				bulk_receive_scope: document.getElementById("bulkReceiveScope").value || "all",
 			};
 		}
 

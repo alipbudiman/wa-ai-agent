@@ -976,8 +976,6 @@ class AgentCodeUsecase:
             sdk_stderr_lines.append(clean_line)
             del sdk_stderr_lines[:-50]
             logger.warning("[Worker:%s][SDK stderr] %s", sender, clean_line)
-        
-        await self._send_worker_progress(sender, 0, "Initializing", f"Continuing Session: {session_id if session_id else None}")
 
         # system prompt build
         system_prompt_parts = [skill_system_prompt, list_tools_string]
@@ -1070,7 +1068,6 @@ class AgentCodeUsecase:
 
         output_parts: list[str] = []
         step = 0
-        sent_progress = False
         final_session_id = (session_id or "").strip()
 
         try:
@@ -1083,36 +1080,20 @@ class AgentCodeUsecase:
                             if not text:
                                 continue
                             step += 1
-                            sent_progress = True
                             output_parts.append(text)
-                            await self._send_worker_progress(sender, step, "Assistant Response", text)
                         elif isinstance(block, ClaudeToolUseBlock):
                             step += 1
-                            sent_progress = True
-                            tool_name = (block.name or "tool").strip()
-                            await self._send_worker_progress(sender, step, f"Using Tool: {tool_name}", str(block.input))
                         elif isinstance(block, ClaudeThinkingBlock):
                             step += 1
-                            sent_progress = True
-                            await self._send_worker_progress(sender, step, "Thinking", block.thinking)
                 elif isinstance(message, ClaudeUserMessage):
                     blocks = message.content if isinstance(message.content, list) else []
                     for block in blocks:
                         if isinstance(block, ClaudeToolResultBlock):
                             step += 1
-                            sent_progress = True
-                            preview = ""
-                            if block.content is not None:
-                                preview = str(block.content)
-                            if block.is_error:
-                                await self._send_worker_progress(sender, step, "Tool Result Error", preview)
-                            else:
-                                await self._send_worker_progress(sender, step, "Tool Result", preview)
                 elif isinstance(message, ClaudeSystemMessage):
                     subtype = (message.subtype or "").strip()
                     if subtype in {"task_started", "task_progress", "task_notification"}:
                         step += 1
-                        sent_progress = True
                         description = str(
                             message.data.get("description")
                             or message.data.get("summary")
@@ -1121,6 +1102,7 @@ class AgentCodeUsecase:
                         )
                         await self._send_worker_progress(sender, step, f"Task {subtype}", description)
                     else:
+                        step += 1
                         await self._send_worker_progress(sender, step, f"System Message: {subtype}", f"{message.data if isinstance(message.data, str) else str(message)}")
                 elif isinstance(message, ClaudeResultMessage) and message.subtype == "success":
                     result_message = "" if message.result is None else str(message.result)
@@ -1132,9 +1114,6 @@ class AgentCodeUsecase:
                         if result_text:
                             if not output_parts or output_parts[-1] != result_text:
                                 output_parts.append(result_text)
-                            if not sent_progress:
-                                step += 1
-                                await self._send_worker_progress(sender, step, "Completed", result_text)
         except ProcessError as err:
             detail = self._format_sdk_process_error(
                 err,

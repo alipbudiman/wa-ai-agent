@@ -140,7 +140,7 @@ func (h *Agents) procTextMessage(v *events.Message, text string) {
 		return
 	}
 
-	h.ChatHandler(v, cleanedText)
+	h.enqueueAuthorizedTurn(v, cleanedText)
 }
 
 func parseContactVCard(vcard string) (*ContactVCardInfo, error) {

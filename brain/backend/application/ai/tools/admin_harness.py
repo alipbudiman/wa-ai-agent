@@ -73,6 +73,9 @@ BOT_BEHAVIOR_ALLOWED_FIELDS = {
     "poll_default_timeout_minutes": (1, 1440),
     "default_group_member_hitl": {"manual", "auto"},
     "default_group_settings_hitl": {"manual", "auto"},
+    "bulk_receive_enabled": bool,
+    "bulk_receive_window_seconds": (1, 30),
+    "bulk_receive_scope": {"all", "reply_only", "authorized_only"},
 }
 
 
@@ -181,7 +184,9 @@ class ManageBotConfigInput(BaseModel):
             "view_once_feature_enabled (bool), stt_mode ('local'|'api'), ocr_vision_mode ('local'|'api'), "
             "anti_unsend_media_ttl_days (int 1-365), group_memory_ttl_days (int 1-365), "
             "poll_default_timeout_minutes (int 1-1440), default_group_member_hitl ('manual'|'auto'), "
-            "default_group_settings_hitl ('manual'|'auto')."
+            "default_group_settings_hitl ('manual'|'auto'), bulk_receive_enabled (bool), "
+            "bulk_receive_window_seconds (int 1-30, default 7), "
+            "bulk_receive_scope ('all'|'reply_only'|'authorized_only')."
         ),
     )
 
