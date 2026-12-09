@@ -12,19 +12,64 @@ WaNexus is a state-of-the-art AI-powered WhatsApp bot system. It leverages a mod
 
 ## 🚀 Key Features
 
-* **Advanced AI Reasoning:** Integrated Large Language Models (LLMs) capabilities using LangChain and LangGraph for routing, tool usage, and memory-aware conversation flows.
-* **Autonomous Agent Capabilities:** The agent is equipped with a versatile toolset allowing it to:
-  * **Execute Actions Natively:** Run terminal commands, deploy background workers, and perform complex iterative scripting directly on the host system.
-  * **Manage Files:** Read, manipulate, and compress files into archives seamlessly.
-  * **Search the Web:** Perform real-time internet searches for factual lookups.
-  * **Interact with Databases:** Safely execute localized queries and perform high-performance **Vector Search** using MongoDB Atlas integration.
-  * **WhatsApp Automation:** Send rich texts, files, broadcast messages, and manage contacts autonomously via WhatsApp.
-* **Dual-Core Architecture:** A robust Go-based WhatsApp client (using WhatsMeow) securely handles message streams and interfaces with a Python (FastAPI) Brain backend for cognitive tasks.
-* **Automated Task Pipelines:** Consistent and repeatable workflows capable of handling complex multi-step chains (e.g., lookup → enrich → summarize → send).
-* **Cron-Ready Scheduler:** Built-in support for reminders, periodic checks, and automated notifications.
-* **Container-Native Multi-Stage Architecture:** Built with optimized multi-stage Docker images (`golang:1.26-bookworm` → `debian:bookworm-slim` for `wa-agent`, and `python:3.13-slim` builder → runtime for `brain`) with BuildKit cache mounts and built-in healthchecks for faster rebuilds and smaller image footprints.
-* **Observability & Tracing:** Out-of-the-box support for deep debugging, tracing, and performance optimization.
-* **Extensive API Support:** Multiple API handlers for WhatsApp operations including message sending, contact lookups, dynamic help menus, and targeted broadcasts.
+* **Multi-Agent Reasoning Engine (`LangGraph`):** Orchestrates 4 specialized AI agents (**Main**, **Reply**, **Research**, and **Code**) with MongoDB state checkpointing, automated tool routing, and per-agent **Persona & Playground Studio** customization.
+* **Reply Agent v2 Stateful Conversational Workflow:**
+  * **Native Multi-Turn History & WA Sync:** Preserves natural `HumanMessage`/`AIMessage` pairs (no single-turn flattening), strips noisy system wrappers on remote sends, and fetches recent threads via the Go `GET /v1/chat/history/:number` harness.
+  * **Hybrid Memory Stack:** Combines Knowledge Base RAG, a **Living Short-Term Memo** (`topic_arc`, `user_understanding`, `user_mood`, `relationship_tone`, `open_commitments`, `ai_stance`), and a **Dynamic Long-Term Memory** curated automatically by an LLM **Memory Curator Subagent** (`ADD`/`UPDATE`/`DELETE`/`NOOP`).
+  * **Per-Guest Context & HITL Isolation Instruction:** Supports per-chat `additional_context` (behavioral + tool directives) and `isolation_instruction` (`follow_main=true|false`) with mandatory Human-in-the-Loop confirmation before activation.
+  * **Dual-Mode Delayed Reply Timer (`ReplyTimerService`):** Supports human-like delayed follow-ups (`suppress_immediate_reply=false|true`) via `schedule_delayed_reply` backed by a persistent MongoDB background worker.
+  * **Isolated `chat_storage` & Multimodal Vision:** Per-chat sandboxed directory (`playground/chat_storage/<hash>/`, 20 MB cap, magic-bytes executable blocking, SHA-256 deduplication) with automatic Vision/document inspection, chat-scoped file send-back (`send_file_from_chat_storage`), and dynamic attachment forwarding to Reply Admins / Peer-Relay.
+* **Dynamic Context Window Budgeting & Auto Model-Switch Probe:** Automatically resolves each provider/model's true context capacity (`Ollama /api/show`, `OpenRouter /api/v1/models`, `Google Gemini inputTokenLimit`, and 7-provider fallback registry up to 1M–2M tokens), reserves **20–30% (default 25%)** compaction headroom, and immediately re-probes + auto-adjusts all 4 agents when switching providers or models via `/select-providers`, `/agent-model-config`, or provider config commands.
+* **Bulk Receive (Per-Chat Message Batching):** Collects rapid message bursts per chat (and per `chat|sender` in groups) over a configurable window (**default 7s**, range `1–30s`, scope `all`/`reply_only`/`authorized_only`) before invoking the AI in one unified turn, while letting slash commands bypass instantaneously.
+* **Multi-Item Pending Queue, LLM HITL & Anti-Leak Runtime:**
+  * **Context-Aware LLM HITL:** Supports `approve`, `cancel`, `modify`, and `explain` flows plus server-verified Admin Access Harnesses for controlling Reply Admins, Vector DB CRUD, Bot Config, Personas, and Guest Controls directly in chat.
+  * **Numbered Multi-Pending Queue (`#1, #2, ...`):** Queues multiple on-hold messages and files concurrently without overwriting, always displays mandatory recipient info (`recipient_name` + `recipient_number`), exposes full AI CRUD + Send (`manage_pending_messages`: e.g. `"pending message 1 kirim"` or in-place edits), supports `/message-pending`, `/send [1|all|id]`, `/unsend [1|all|id]`, `/file-pending`, `/file-send`, `/file-unsend`, and delivers **instant (<1s)** WhatsApp confirmations with background history sync.
+  * **Textual Tool-Call Coercion & Anti-Leak Guard:** Automatically normalizes inline `<tool_call>`, `<function_call>`, `<minimax:tool_call>`, and `[TOOL_CALL]` markup across all providers, escalates leaked calls from `direct_chat` to `tools`, and strips residual markup before replying.
+* **Multimodal Pipeline (STT + LLM Vision + Document Reader):** Voice note Speech-to-Text (`local` / `api`), Vision-first image/sticker understanding with Tesseract OCR fallback, and unified extraction for PDF, DOCX, XLSX, PPTX, TXT, CSV, and JSON.
+* **Always-On Inbox, Peer-to-Peer Proactive Relay & Admin Scheduler:**
+  * Records external chats into **Inbox Control** even when `/auto-reply-config` is `off`.
+  * Maintains **Peer-to-Peer Proactive Relay** sessions (keeping sender ↔ receiver context + dynamic WIB time-aware workflow follow-ups) regardless of auto-reply state.
+  * Built-in **WIB (`Asia/Jakarta`) Scheduled Task Engine** (`SchedulerEngine`) with CAS locking and automatic retries for cron/one-shot AI tasks (`main`, `research`, `code`).
+* **Group Governance, Native WhatsApp Tools & Games:** Bot-admin guard before group CRUD, opt-in Group Event Memory & Anti-Unsend tracking, Anti-Link moderation, member timeouts, native Polls & Grill-Us approval workflows (`/poll`, `/grill-us`, `/approve`, `/veto`), AI Expressive Reactions, Sticker/GIF/View-Once toggles, and local group mini-games (`/jodoh`, `/saya-mirip`, `/dia-mirip`, `/tebak-gambar`, `/gacha-card`, `/minesweeper`).
+* **Multi-Provider Embeddings, RAGAS Scoring & Container Security:** Supports Ollama, OpenAI, and NVIDIA NIM embeddings, RAGAS Faithfulness + Cosine Similarity evaluation (`/show-agent-score`), `ADMIN_SECRET_KEY` certificate-based UI login, and multi-stage Docker builds (`golang:1.26-bookworm` → `debian:bookworm-slim`, `python:3.13-slim`).
+
+---
+
+## 🧠 Architecture & Recent Feature Deep-Dive
+
+### 1. Dual-Core Microservice Architecture
+* **`wa-agent` (Go + WhatsMeow + Gin, port `8001`):** Manages WhatsApp Multi-Device sessions (QR SVG + Phone Pairing), per-chat Bulk Receive batching, slash commands, multi-item pending queue dispatch, group moderation/event tracking, inbound media download + analysis triggers, Manager UI templates, and `ADMIN_SECRET_KEY` authentication.
+* **`brain` (Python + FastAPI + LangGraph + MongoDB, port `8000`):** Runs the 4 LangGraph/SDK agents (**Main**, **Reply v2**, **Research**, **Code Worker**), auto context-window probing, vector indexing & hybrid retrieval, **Memory Curator Subagent**, **ReplyTimerService**, and **SchedulerEngine**.
+
+### 2. Pending Queue & Remote Messaging Workflow
+1. When outbound `send_message` / `send_file` uses HITL (`hitl=true` to another contact), it appends a new item (`pm_...`) to the sender's queue instead of overwriting prior holds and resolves the contact's display name + number.
+2. Users or AI agents can inspect (`get_current_pending_message` / `/message-pending`), edit text/recipient in place without `/unsend` (`manage_pending_messages action="update"`), cancel specific items (`/unsend 1`, `/unsend all`), or send specific items (`/send 1`, `/send all`, or natural chat *"pending message 1 kirim"*).
+3. Confirmed sends execute delivery + queue cleanup synchronously for sub-second confirmation replies, while Inbox persistence, Peer-Relay registration, and Brain conversation sync complete asynchronously.
+
+### 3. Manager Web UI & Auth (`http://localhost:8001`)
+Protected globally by `ADMIN_SECRET_KEY` HMAC-signed certificate sessions (`/login` & `/logout`; `/v1/*` service-to-service routes remain accessible to the internal `brain` container):
+
+| Route | Module | Key Capabilities |
+| :--- | :--- | :--- |
+| `/` | **Hub & WA Auth** | Live SVG QR Login + Phone Pairing Code (`/api/bot/qr/pair-phone`) |
+| `/access` | **01 Access Manager** | Manage allowed WhatsApp numbers & JIDs (`manager_access`) |
+| `/access/replyadmin` | **Reply Admins & Escalation** | Manage escalated guest notifications & pause/resume AI auto-reply per contact |
+| `/reports` | **02 Reports** | View LangSmith execution runs & agent traces |
+| `/inbox` | **03 Inbox Control** | Always-on incoming/outbound message recorder (works even when auto-reply is OFF) |
+| `/management` | **04 Group, Chat & Contact** | Direct WhatsApp sends, group inspection, and contact lookups |
+| `/artifacts` | **08 Artifacts & Playground** | View cached Mermaid agent flow diagrams & manage `/app/playground` files |
+| `/toolsbuilder` | **09 Tool Builder** | Build custom HTTP & Python-backed AI tools dynamically |
+| `/database` | **10 Vector Database** | Multi-agent RAG ingestion (files/URLs), inspect chunks, and configure embedding providers |
+| `/catalog` | **11 Catalog** | Product CRUD, image uploads, and global catalog AI instructions |
+| `/bot-config` | **12 Bot Config & Personas** | Configure notifications, AI reactions, Sticker/GIF/View-Once, STT/OCR engines, Bulk Receive (window/scope), and Per-Agent Personas + Playground Studio |
+
+### 4. Essential WhatsApp Commands Reference
+Use `/help` in WhatsApp to list all registered commands. Common categories:
+* **Pending & Messaging:** `/message-pending`, `/send [idx|all|id]`, `/unsend [idx|all|id]`, `/file-pending`, `/file-send [idx|all]`, `/file-unsend [idx|all]`, `/relays`, `/relay-close`, `/contact-info`, `/show-contacts`, `/checkwa`, `/userinfo`, `/getpict`
+* **Models & Providers (Auto Context-Window Adjust):** `/select-providers`, `/agent-model-config [main|code|research|reply|embed] [provider] [model]`, `/ollama-config`, `/openrouter-config`, `/openai-config`, `/google-config`, `/anthropic-config`, `/nvidia-config`, `/minimax-config`
+* **Behavior & Media Toggles:** `/auto-reply-config`, `/ai-group-interaction-config`, `/bot-notif`, `/stt-mode`, `/ocr-mode`, `/sticker-mode`, `/gif-mode`, `/viewonce-mode`
+* **Direct Agents & Quality:** `/reply`, `/research`, `/code`, `/show-agent-score`, `/tavily-config`, `/langsmith-config`
+* **Groups, Polls & Games:** `/groups`, `/group-info`, `/kick`, `/add`, `/promote`, `/demote`, `/group-name`, `/group-topic`, `/group-announce`, `/group-lock`, `/group-link`, `/join-link`, `/antilink`, `/timeout`, `/untimeout`, `/tagall`, `/group-hitl`, `/group-memory`, `/group-events`, `/anti-unsend`, `/revoked-log`, `/poll`, `/grill-us`, `/approve`, `/veto`, `/jodoh`, `/saya-mirip`, `/dia-mirip`, `/tebak-gambar`, `/gacha-card`, `/my-gacha`, `/minesweeper`
 
 ## 📸 Application Preview
 
@@ -43,7 +88,7 @@ Click any screenshot to view it at full size:
 ## 🔗 Quick Links
 
 Once the system is running, you can access the following services locally:
-- **Manager UI:** [http://localhost:8001](http://localhost:8001/access)
+- **Manager UI Hub (Login with `ADMIN_SECRET_KEY`):** [http://localhost:8001](http://localhost:8001/) ([`/bot-config`](http://localhost:8001/bot-config), [`/inbox`](http://localhost:8001/inbox), [`/database`](http://localhost:8001/database), [`/access/replyadmin`](http://localhost:8001/access/replyadmin))
 - **WhatsApp Bot Server Docs (Go):** [http://localhost:8001/swagger/index.html](http://localhost:8001/swagger/index.html)
 - **Brain API Docs (Python):** [http://localhost:8000/docs](http://localhost:8000/docs)
 - **Ollama API:** [http://localhost:11434](http://localhost:11434)
@@ -249,7 +294,7 @@ Thanks goes to these wonderful people who have contributed to **WaNexus AI Agent
 - [**Ollama (`ollama/ollama`)**](https://github.com/ollama/ollama) — Local and cloud LLM model runner.
 - [**MongoDB Atlas Local**](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-local/) & [**Redis**](https://github.com/redis/redis) — Vector search database, persistent memory store, and caching layer.
 - [**Cloudflare Tunnel (`cloudflare/cloudflared`)**](https://github.com/cloudflare/cloudflared) — Secure ingress tunneling bundled in the container runtime.
-- **Supported AI Providers:** [Anthropic](https://www.anthropic.com/), [OpenAI](https://openai.com/), [Google Gemini (`google-genai`)](https://ai.google.dev/), [OpenRouter](https://openrouter.ai/), [NVIDIA NIM](https://build.nvidia.com/), and [Groq](https://groq.com/).
+- **Supported AI Providers:** [Anthropic](https://www.anthropic.com/), [OpenAI](https://openai.com/), [Google Gemini (`google-genai`)](https://ai.google.dev/), [OpenRouter](https://openrouter.ai/), [NVIDIA NIM](https://build.nvidia.com/), [MiniMax](https://www.minimax.io/), and [Ollama](https://ollama.com/).
 
 ---
 
