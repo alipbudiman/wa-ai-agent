@@ -1301,10 +1301,7 @@ class AdminHarnessTools:
                 from config.config import Config
 
                 cfg = Config()
-                budgets = {
-                    slot: cfg.get_agent_context_budget(agent_slot=slot).__dict__
-                    for slot in ("reply_model", "agent_model", "research_model", "agent_code_model")
-                }
+                budgets = cfg.refresh_all_agent_context_budgets(force_refresh=True)
                 return json.dumps({"ok": True, "context_budgets": budgets}, ensure_ascii=False, default=str)
 
             gid = params.guest_identifier.strip()

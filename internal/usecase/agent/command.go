@@ -1475,11 +1475,72 @@ func (h *Agents) SelectAIProvider(args CommandArgs) {
 	}
 
 	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-		Conversation: proto.String(fmt.Sprintf("Selected AI provider has been set to '%s'.", selected)),
+		Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("Selected AI provider has been set to '%s'.", selected))),
 	}); err != nil {
 		log.Printf("failed to send reply message: %v", err)
 		return
 	}
+}
+
+type contextBudgetRefresher interface {
+	RefreshContextBudget(ctx context.Context) (*ai_providers_api.ContextBudgetRefreshResponse, error)
+}
+
+func (h *Agents) appendAutoAdjustedContextSummary(baseMsg string, slots ...string) string {
+	refresher, ok := h.chatCompleter.(contextBudgetRefresher)
+	if !ok || refresher == nil {
+		return baseMsg
+	}
+	resp, err := refresher.RefreshContextBudget(context.Background())
+	if err != nil || resp == nil || len(resp.Budgets) == 0 {
+		if err != nil {
+			log.Printf("auto context-window refresh skipped after model switch: %v", err)
+		}
+		return baseMsg
+	}
+
+	slotOrder := slots
+	if len(slotOrder) == 0 {
+		slotOrder = []string{"agent_model", "reply_model", "research_model", "agent_code_model"}
+	}
+	slotLabels := map[string]string{
+		"agent_model":      "main",
+		"reply_model":      "reply",
+		"research_model":   "research",
+		"agent_code_model": "code",
+	}
+
+	var b strings.Builder
+	b.WriteString(baseMsg)
+	b.WriteString("\n\n*Auto Context Window Adjusted:*")
+	written := 0
+	for _, slot := range slotOrder {
+		entry, exists := resp.Budgets[slot]
+		if !exists {
+			continue
+		}
+		label := slotLabels[slot]
+		if label == "" {
+			label = slot
+		}
+		reservePct := int(entry.ReserveRatio*100 + 0.5)
+		fmt.Fprintf(
+			&b,
+			"\n- %s (%s/%s): %d tok | compact @ %d tok (reserve %d%%) [%s]",
+			label,
+			entry.Provider,
+			entry.Model,
+			entry.ContextWindow,
+			entry.CompactTriggerTokens,
+			reservePct,
+			entry.Source,
+		)
+		written++
+	}
+	if written == 0 {
+		return baseMsg
+	}
+	return b.String()
 }
 
 func (h *Agents) GetContactInfo(args CommandArgs) {
@@ -1728,7 +1789,7 @@ func (h *Agents) OllamaConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Ollama model set to '%s'.", model)),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("Ollama model set to '%s'.", model))),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -1837,7 +1898,7 @@ func (h *Agents) OpenRouterConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("OpenRouter model has been updated."),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary("OpenRouter model has been updated.")),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -1920,7 +1981,7 @@ func (h *Agents) NvidiaConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("NVIDIA model has been updated."),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary("NVIDIA model has been updated.")),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -2034,7 +2095,7 @@ func (h *Agents) AnthropicConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("Anthropic model has been updated."),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary("Anthropic model has been updated.")),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -2183,7 +2244,7 @@ func (h *Agents) GoogleConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("Google config has been updated."),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("Google model has been updated to '%s'.", model))),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -2357,7 +2418,7 @@ func (h *Agents) MinimaxConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("Minimax config has been updated."),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("Minimax model has been updated to '%s'.", model))),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -2495,7 +2556,7 @@ func (h *Agents) OpenAIConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String("OpenAI config has been updated."),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("OpenAI model has been updated to '%s'.", model))),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -3164,7 +3225,7 @@ func (h *Agents) AgentModelUpdateConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Main agent model has been updated to provider '%s' and model '%s'.", provider, model)),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("Main agent model has been updated to provider '%s' and model '%s'.", provider, model), "agent_model")),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -3198,7 +3259,7 @@ func (h *Agents) AgentModelUpdateConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Code agent model has been updated to provider '%s' and model '%s'.", provider, model)),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("Code agent model has been updated to provider '%s' and model '%s'.", provider, model), "agent_code_model")),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -3232,7 +3293,7 @@ func (h *Agents) AgentModelUpdateConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Research agent model has been updated to provider '%s' and model '%s'.", provider, model)),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("Research agent model has been updated to provider '%s' and model '%s'.", provider, model), "research_model")),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -3266,7 +3327,7 @@ func (h *Agents) AgentModelUpdateConfig(args CommandArgs) {
 			return
 		}
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
-			Conversation: proto.String(fmt.Sprintf("Reply agent model has been updated to provider '%s' and model '%s'.", provider, model)),
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("Reply agent model has been updated to provider '%s' and model '%s'.", provider, model), "reply_model")),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}

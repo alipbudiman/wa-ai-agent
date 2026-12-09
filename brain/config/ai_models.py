@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import logging
 import os
 import re
@@ -20,6 +21,22 @@ _OPENROUTER_MODELS_CACHE_TTL_SECONDS = 3600  # 60 minutes
 
 _live_context_cache: dict[tuple[str, str], tuple[float, int, str]] = {}
 _openrouter_catalog_cache: tuple[float, dict[str, int]] = (0.0, {})
+_last_resolved_slot_models: dict[str, tuple[str, str]] = {}
+
+
+def invalidate_context_window_cache(provider: str | None = None, model: str | None = None) -> None:
+    """Invalidate cached context window probes (for one provider/model or all)."""
+    if provider is None and model is None:
+        _live_context_cache.clear()
+        return
+    clean_prov = str(provider or "").strip().lower()
+    clean_mod = str(model or "").strip().lower()
+    if clean_prov and clean_mod:
+        _live_context_cache.pop((clean_prov, clean_mod), None)
+        return
+    for key in list(_live_context_cache.keys()):
+        if (clean_prov and key[0] == clean_prov) or (clean_mod and key[1] == clean_mod):
+            _live_context_cache.pop(key, None)
 
 
 @dataclass(frozen=True)
@@ -34,6 +51,38 @@ class ContextWindowBudget:
     target_after_compact: int
     reserved_tokens: int
     source: str
+
+    @property
+    def assistant_context_max_tokens(self) -> int:
+        return max(4_096, int(round(self.compact_trigger_tokens * 0.85)))
+
+    @property
+    def direct_chat_context_max_tokens(self) -> int:
+        return max(2_048, int(round(self.compact_trigger_tokens * 0.65)))
+
+    @property
+    def summarize_source_max_tokens(self) -> int:
+        return max(4_096, int(round(self.compact_trigger_tokens * 0.90)))
+
+    @property
+    def recommended_max_messages(self) -> int:
+        return max(20, min(200, self.context_window // 1200))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "context_window": self.context_window,
+            "reserve_ratio": self.reserve_ratio,
+            "reserved_tokens": self.reserved_tokens,
+            "compact_trigger_tokens": self.compact_trigger_tokens,
+            "target_after_compact": self.target_after_compact,
+            "assistant_context_max_tokens": self.assistant_context_max_tokens,
+            "direct_chat_context_max_tokens": self.direct_chat_context_max_tokens,
+            "summarize_source_max_tokens": self.summarize_source_max_tokens,
+            "recommended_max_messages": self.recommended_max_messages,
+            "source": self.source,
+        }
 
 
 # Ordered pattern registry (first match wins) for all 7 supported providers.
@@ -196,6 +245,7 @@ def resolve_model_context_window(
     google_api_key: str = "",
     reserve_ratio: float | None = None,
     allow_live_probe: bool = True,
+    force_refresh: bool = False,
     context_window_override: int | None = None,
 ) -> ContextWindowBudget:
     """Resolve full context window and 20-30% compaction reserve for any configured provider/model."""
@@ -228,8 +278,10 @@ def resolve_model_context_window(
 
     cache_key = (clean_provider, clean_model.lower())
     now = time.monotonic()
+    if force_refresh:
+        _live_context_cache.pop(cache_key, None)
     cached = _live_context_cache.get(cache_key)
-    if cached and (now - cached[0]) < _CONTEXT_CACHE_TTL_SECONDS:
+    if not force_refresh and cached and (now - cached[0]) < _CONTEXT_CACHE_TTL_SECONDS:
         return _build(cached[1], cached[2])
 
     # 1. Live provider probes (best accuracy for local Ollama, OpenRouter catalog, Google Gemini)
@@ -628,20 +680,95 @@ class AIModelConfigManager:
 
         return provider or "default", model or "default", ollama_base_url, google_api_key
 
+    def _persist_slot_budget(self, agent_slot: str, budget: ContextWindowBudget) -> None:
+        """Persist auto-adjusted context window budget into agent_config (fail-open)."""
+        try:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            payload = budget.to_dict()
+            payload["checked_at"] = now_iso
+            self.collection.update_one(
+                {"config_name": "agent_config"},
+                {
+                    "$set": {
+                        f"context_budgets.{agent_slot}": payload,
+                        "context_budgets_updated_at": now_iso,
+                    }
+                },
+                upsert=True,
+            )
+        except Exception as exc:
+            logger.debug("Persist context budget skipped for %s: %s", agent_slot, exc)
+
     def get_agent_context_budget(
         self,
         agent_slot: str = "reply_model",
         *,
         reserve_ratio: float | None = None,
         allow_live_probe: bool = True,
+        force_refresh: bool = False,
     ) -> ContextWindowBudget:
-        """Compute active ContextWindowBudget (with 20-30% compaction reserve) for an agent."""
+        """Compute active ContextWindowBudget (with 20-30% compaction reserve) for an agent.
+
+        Automatically detects whenever a provider/model switch occurs for `agent_slot`,
+        forces a fresh live probe of the new model's context window, auto-adjusts all
+        compaction/context thresholds, and persists the updated budget to MongoDB.
+        """
         provider, model, ollama_url, google_key = self.resolve_active_provider_and_model(agent_slot=agent_slot)
-        return resolve_model_context_window(
+        prev_pair = _last_resolved_slot_models.get(agent_slot)
+        current_pair = (provider, model)
+        switched = prev_pair is not None and prev_pair != current_pair
+        should_refresh = force_refresh or switched
+
+        if should_refresh:
+            invalidate_context_window_cache(provider, model)
+
+        budget = resolve_model_context_window(
             provider=provider,
             model=model,
             ollama_base_url=ollama_url,
             google_api_key=google_key,
             reserve_ratio=reserve_ratio,
             allow_live_probe=allow_live_probe,
+            force_refresh=should_refresh,
         )
+        _last_resolved_slot_models[agent_slot] = current_pair
+
+        if switched or force_refresh:
+            self._persist_slot_budget(agent_slot, budget)
+            if switched:
+                logger.info(
+                    "Model switch detected for %s (%s/%s -> %s/%s): auto-adjusted context_window=%d "
+                    "(compact_trigger=%d, reserve=%.0f%%, source=%s)",
+                    agent_slot,
+                    prev_pair[0],
+                    prev_pair[1],
+                    provider,
+                    model,
+                    budget.context_window,
+                    budget.compact_trigger_tokens,
+                    budget.reserve_ratio * 100,
+                    budget.source,
+                )
+        return budget
+
+    def refresh_all_agent_context_budgets(
+        self,
+        *,
+        reserve_ratio: float | None = None,
+        allow_live_probe: bool = True,
+        force_refresh: bool = True,
+    ) -> dict[str, dict[str, Any]]:
+        """Re-probe and auto-adjust context window budgets for all 4 LLM agent slots."""
+        if force_refresh:
+            invalidate_context_window_cache()
+        slots = ("agent_model", "reply_model", "research_model", "agent_code_model")
+        results: dict[str, dict[str, Any]] = {}
+        for slot in slots:
+            b = self.get_agent_context_budget(
+                agent_slot=slot,
+                reserve_ratio=reserve_ratio,
+                allow_live_probe=allow_live_probe,
+                force_refresh=force_refresh,
+            )
+            results[slot] = b.to_dict()
+        return results

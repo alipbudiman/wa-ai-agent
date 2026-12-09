@@ -455,3 +455,42 @@ func (o *BrainAPI) GetAgentScoreRaw(ctx context.Context, agentSpec string, count
 
 	return body, nil
 }
+
+// ContextWindowBudgetEntry represents one agent slot's auto-adjusted context window budget.
+type ContextWindowBudgetEntry struct {
+	Provider                   string  `json:"provider"`
+	Model                      string  `json:"model"`
+	ContextWindow              int     `json:"context_window"`
+	ReserveRatio               float64 `json:"reserve_ratio"`
+	ReservedTokens             int     `json:"reserved_tokens"`
+	CompactTriggerTokens       int     `json:"compact_trigger_tokens"`
+	TargetAfterCompact         int     `json:"target_after_compact"`
+	AssistantContextMaxTokens  int     `json:"assistant_context_max_tokens"`
+	DirectChatContextMaxTokens int     `json:"direct_chat_context_max_tokens"`
+	SummarizeSourceMaxTokens   int     `json:"summarize_source_max_tokens"`
+	RecommendedMaxMessages     int     `json:"recommended_max_messages"`
+	Source                     string  `json:"source"`
+}
+
+// ContextBudgetRefreshResponse is returned by POST /api/v1/aidata/context-budget/refresh.
+type ContextBudgetRefreshResponse struct {
+	Status  string                              `json:"status"`
+	Budgets map[string]ContextWindowBudgetEntry `json:"budgets"`
+}
+
+// RefreshContextBudget triggers Brain to freshly probe active models and auto-adjust
+// context window compaction budgets immediately after a provider or model switch.
+func (o *BrainAPI) RefreshContextBudget(ctx context.Context) (*ContextBudgetRefreshResponse, error) {
+	if o == nil || o.httpClient == nil {
+		return nil, errAIAgentClientRequired
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	endpoint := o.resolveAPIv1Endpoint("/aidata/context-budget/refresh")
+	var out ContextBudgetRefreshResponse
+	if err := o.doJSONRequest(reqCtx, http.MethodPost, endpoint, &out); err != nil {
+		return nil, fmt.Errorf("refresh context budget: %w", err)
+	}
+	return &out, nil
+}

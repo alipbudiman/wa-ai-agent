@@ -168,6 +168,18 @@ def create_ai_data_router(usecase: CheckAIData) -> APIRouter:
     async def inject_conversation(request: AIDataInjectionRequest):
         return await usecase.injectAIConversation(number=request.number, messages=request.messages)
 
+    @router.get("/context-budget")
+    def get_context_budget():
+        from config.ai_models import AIModelConfigManager
+        budgets = AIModelConfigManager().refresh_all_agent_context_budgets(force_refresh=False)
+        return {"status": "success", "budgets": budgets}
+
+    @router.post("/context-budget/refresh")
+    def refresh_context_budget():
+        from config.ai_models import AIModelConfigManager
+        budgets = AIModelConfigManager().refresh_all_agent_context_budgets(force_refresh=True)
+        return {"status": "success", "budgets": budgets}
+
     return router
 
 def create_langsmith_getlist_router(usecase: ReportUseCase) -> APIRouter:

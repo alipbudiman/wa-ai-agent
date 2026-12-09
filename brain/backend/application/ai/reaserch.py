@@ -30,6 +30,7 @@ from backend.application.ai.models import REASEARCH_AGENT
 from backend.application.ai.persona import AgentPersonaStore
 from backend.application.ai.helper import minimax_helper
 from config.config import Config
+from config.ai_models import estimate_messages_tokens
 from typing import Annotated
 import operator
 
@@ -528,18 +529,21 @@ class ResearchAgentUsecase:
     def __conversation(self, state: State):
         return {"messages": [self.__llm().invoke([SystemMessage(content=self._active_sys_msg())] + state["messages"])]}
     
-    def should_continue(self, state: State, max_chat_to_summarize: int = 10) -> Literal["summarize_conversation", "__end__"]:
-        
-        """Return the next node to execute."""
-        
-        messages = state["messages"]
-        
-        # If there are more than six messages, then we summarize the conversation
-        if len(messages) > max_chat_to_summarize:
-            return "summarize_conversation"
-        
-        # Otherwise we can just end
-        return END
+    def should_continue(self, state: State, max_chat_to_summarize: int | None = None) -> Literal["summarize_conversation", "__end__"]:
+        """Return the next node to execute using auto-adjusted context window budget."""
+        messages = state.get("messages") or []
+        try:
+            budget = self.config.get_agent_context_budget(agent_slot="research_model")
+            est_tokens = estimate_messages_tokens(messages, extra_text=str(state.get("summary") or ""))
+            msg_cap = max_chat_to_summarize if max_chat_to_summarize is not None else budget.recommended_max_messages
+            if est_tokens >= budget.compact_trigger_tokens or len(messages) > msg_cap:
+                return "summarize_conversation"
+            return END
+        except Exception:
+            fallback_cap = max_chat_to_summarize if max_chat_to_summarize is not None else 10
+            if len(messages) > fallback_cap:
+                return "summarize_conversation"
+            return END
     
     def summarize_conversation(self, state: State):
     

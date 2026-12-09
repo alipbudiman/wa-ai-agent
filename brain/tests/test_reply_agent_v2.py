@@ -445,9 +445,88 @@ def test_reply_timer_dual_mode_and_reply_v2_flow():
     assert r.should_continue({"messages": big_msgs, "summary": ""}) == END
 
 
+def test_model_switch_auto_probes_and_adjusts_all_agents():
+    from config.ai_models import (
+        AIModelConfigManager,
+        _last_resolved_slot_models,
+        invalidate_context_window_cache,
+    )
+    from backend.application.ai.agents import ChatAgentUseCase
+    from backend.application.ai.reaserch import ResearchAgentUsecase
+    from langgraph.graph import END
+
+    invalidate_context_window_cache()
+    _last_resolved_slot_models.clear()
+
+    col = _MemCol()
+    col.insert_one({"config_name": "providers", "providers": "google"})
+    col.insert_one({"config_name": "google", "api_key": "", "img_model": "", "model": "gemini-2.5-flash"})
+    col.insert_one({"config_name": "ollama", "base_url": "http://localhost:11434", "model": "llama3:8b", "embed_model": "embeddinggemma-2:latest"})
+    col.insert_one(
+        {
+            "config_name": "agent_config",
+            "agent_model": {"agent_provider": "default", "agent_model": "default"},
+            "reply_model": {"agent_provider": "default", "agent_model": "default"},
+            "research_model": {"agent_provider": "default", "agent_model": "default"},
+            "agent_code_model": {"agent_provider": "default", "agent_model": "default"},
+            "embed_model": {"agent_provider": "ollama", "agent_model": "default"},
+        }
+    )
+
+    mgr = AIModelConfigManager.__new__(AIModelConfigManager)
+    mgr.collection = col
+
+    # 1. Initial model = google/gemini-2.5-flash (1M window)
+    b1 = mgr.get_agent_context_budget("agent_model", allow_live_probe=False)
+    assert b1.provider == "google" and b1.context_window == 1_048_576
+    assert b1.compact_trigger_tokens == 786_432
+
+    # Main agent & Research agent dynamically adapt to 1M window
+    main_agent = ChatAgentUseCase.__new__(ChatAgentUseCase)
+    main_agent.config = mgr
+    lim_1m = main_agent._dynamic_context_limits()
+    assert lim_1m["context_window"] == 1_048_576 and lim_1m["trigger_tokens"] == 786_432
+
+    research_agent = ResearchAgentUsecase.__new__(ResearchAgentUsecase)
+    research_agent.config = mgr
+    medium_msgs = [HumanMessage(content="x " * 1500) for _ in range(10)]
+    assert research_agent.should_continue({"messages": medium_msgs, "summary": ""}) == END
+
+    # 2. Switch model to ollama/llama3:8b (8K window) -> MUST detect switch, re-probe, persist & shrink limits!
+    col.update_one({"config_name": "providers"}, {"$set": {"providers": "ollama"}})
+    probe_calls = []
+
+    def _fake_probe(_base_url: str, model_name: str, timeout: float = 3.0):
+        probe_calls.append(model_name)
+        return 8_192
+
+    with patch("config.ai_models._probe_ollama_context_window", side_effect=_fake_probe):
+        b2 = mgr.get_agent_context_budget("agent_model", allow_live_probe=True)
+        assert b2.provider == "ollama" and b2.model == "llama3:8b"
+        assert b2.context_window == 8_192 and b2.compact_trigger_tokens == 6_144
+        assert b2.source == "live:ollama"
+        assert probe_calls == ["llama3:8b"]
+
+        # Verify persisted into agent_config.context_budgets
+        saved_cfg = col.find_one({"config_name": "agent_config"})
+        assert saved_cfg["context_budgets.agent_model"]["context_window"] == 8_192
+
+        # Main Agent & Research Agent immediately shrink their dynamic thresholds!
+        lim_8k = main_agent._dynamic_context_limits()
+        assert lim_8k["context_window"] == 8_192 and lim_8k["trigger_tokens"] == 6_144
+        assert lim_8k["assistant_max"] < 6_144
+        assert research_agent.should_continue({"messages": medium_msgs, "summary": ""}) == "summarize_conversation"
+
+        # 3. Full refresh across all 4 slots (simulating POST /aidata/context-budget/refresh)
+        all_budgets = mgr.refresh_all_agent_context_budgets(allow_live_probe=True, force_refresh=True)
+        assert set(all_budgets.keys()) == {"agent_model", "reply_model", "research_model", "agent_code_model"}
+        assert all_budgets["reply_model"]["context_window"] == 8_192
+
+
 if __name__ == "__main__":
     test_dynamic_context_window_resolver()
     test_short_term_memo_long_term_curator_and_guest_controls()
     test_isolated_chat_storage_security_vision_and_send_back()
     test_reply_timer_dual_mode_and_reply_v2_flow()
+    test_model_switch_auto_probes_and_adjusts_all_agents()
     print("ALL REPLY AGENT V2 TESTS PASSED!")

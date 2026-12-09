@@ -55,6 +55,7 @@ from backend.application.ai.tools.peer_relay import PeerRelayService
 from backend.application.ai.persona import AgentPersonaStore
 from backend.application.ai.tools.admin_harness import AdminHarnessTools
 from config.config import Config, BASE_DIR
+from config.ai_models import estimate_messages_tokens
 
 from langgraph.graph import StateGraph, START, END # pyright: ignore[reportMissingTypeStubs]
 from langgraph.graph import MessagesState
@@ -318,7 +319,33 @@ class ChatAgentUseCase:
 
         return total_tokens
 
+    def _dynamic_context_limits(self) -> dict[str, int]:
+        """Auto-adjust context window trim & compaction limits whenever Main Agent model switches."""
+        try:
+            budget = self.config.get_agent_context_budget(agent_slot="agent_model")
+            return {
+                "context_window": budget.context_window,
+                "assistant_max": budget.assistant_context_max_tokens,
+                "direct_max": budget.direct_chat_context_max_tokens,
+                "trigger_tokens": budget.compact_trigger_tokens,
+                "source_max": budget.summarize_source_max_tokens,
+                "min_messages": max(6, min(self.SUMMARIZE_MIN_MESSAGES, budget.recommended_max_messages // 3)),
+                "keep_recent": max(6, min(self.SUMMARIZE_KEEP_RECENT_MESSAGES, budget.recommended_max_messages // 4)),
+            }
+        except Exception as exc:
+            logger.debug("Main agent dynamic context limits fallback: %s", exc)
+            return {
+                "context_window": self.SUMMARIZE_TRIGGER_TOKENS,
+                "assistant_max": self.ASSISTANT_CONTEXT_MAX_TOKENS,
+                "direct_max": self.DIRECT_CHAT_CONTEXT_MAX_TOKENS,
+                "trigger_tokens": self.SUMMARIZE_TRIGGER_TOKENS,
+                "source_max": self.SUMMARIZE_SOURCE_MAX_TOKENS,
+                "min_messages": self.SUMMARIZE_MIN_MESSAGES,
+                "keep_recent": self.SUMMARIZE_KEEP_RECENT_MESSAGES,
+            }
+
     def __summarize_conversation(self, state: State):
+        limits = self._dynamic_context_limits()
         # First, we get any existing summary
         summary = state.get("summary", "")
 
@@ -347,7 +374,7 @@ class ChatAgentUseCase:
         # Summarize from a bounded recent window to avoid recursive context blowups.
         summary_source = trim_messages(
             state.get("messages", []),
-            max_tokens=self.SUMMARIZE_SOURCE_MAX_TOKENS,
+            max_tokens=limits["source_max"],
             strategy="last",
             token_counter=self.__token_counter,
             allow_partial=False,
@@ -358,7 +385,7 @@ class ChatAgentUseCase:
         response = self.__llm(reasoning=self._reasoning).invoke(messages)
         
         # Keep a short recent window and rely on summary for older history.
-        keep_recent = self.SUMMARIZE_KEEP_RECENT_MESSAGES
+        keep_recent = limits["keep_recent"]
         delete_messages = [
             RemoveMessage(id=m.id)
             for m in state.get("messages", [])[:-keep_recent]
@@ -376,10 +403,15 @@ class ChatAgentUseCase:
         too early while still protecting long-running sessions.
         """
         messages = state.get("messages", [])
-        if len(messages) < self.SUMMARIZE_MIN_MESSAGES:
+        limits = self._dynamic_context_limits()
+        if len(messages) < limits["min_messages"]:
             return False
 
-        return self.__token_counter(messages) >= self.SUMMARIZE_TRIGGER_TOKENS
+        est_tokens = max(
+            self.__token_counter(messages),
+            estimate_messages_tokens(messages, extra_text=str(state.get("summary") or "")),
+        )
+        return est_tokens >= limits["trigger_tokens"]
 
     def __should_continue(self, state: State) -> Literal ["summarize_conversation", "assistant"]:
         """Return the next node to execute."""
@@ -963,7 +995,7 @@ class ChatAgentUseCase:
         available for tool reasoning.
         """
         if max_tokens is None:
-            max_tokens = self.ASSISTANT_CONTEXT_MAX_TOKENS
+            max_tokens = self._dynamic_context_limits()["assistant_max"]
 
         messages = []
         for message in state.get("messages", []):
@@ -1031,7 +1063,8 @@ class ChatAgentUseCase:
         Some Ollama backends can fail when invoked with only system messages,
         which can happen after aggressive context trimming.
         """
-        max_tokens = self.ASSISTANT_CONTEXT_MAX_TOKENS if use_tools else self.DIRECT_CHAT_CONTEXT_MAX_TOKENS
+        limits = self._dynamic_context_limits()
+        max_tokens = limits["assistant_max"] if use_tools else limits["direct_max"]
         assistant_messages = self.__assistant_context(state, max_tokens=max_tokens)
 
         if not use_tools:
