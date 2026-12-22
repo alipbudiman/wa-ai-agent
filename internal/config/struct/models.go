@@ -28,6 +28,7 @@ type OllamaConfig struct {
 
 type OpenRouterConfig struct {
 	ConfigName string `bson:"config_name" json:"config_name"`
+	BaseURL    string `bson:"base_url" json:"base_url"`
 	APIKey     string `bson:"api_key" json:"api_key"`
 	Model      string `bson:"model" json:"model"`
 }
@@ -258,6 +259,7 @@ func UpdateOllamaConfig(config OllamaConfig) error {
 func GetOpenRouterConfig() OpenRouterConfig {
 	default_config := OpenRouterConfig{
 		ConfigName: OPENROUTER_CONFIG_NAME,
+		BaseURL:    Env("OPENROUTER_BASE_URL", "https://openrouter.ai/api"),
 		APIKey:     Env("OPENROUTER_API_KEY", ""),
 		Model:      Env("OPENROUTER_MODEL", "gpt-3.5-turbo"),
 	}
@@ -272,6 +274,11 @@ func UpdateOpenRouterConfig(config OpenRouterConfig) error {
 		"$set": bson.M{},
 	}
 
+	if config.BaseURL == "-DELETE-" {
+		data_config["$set"].(bson.M)["base_url"] = ""
+	} else if config.BaseURL != "" {
+		data_config["$set"].(bson.M)["base_url"] = config.BaseURL
+	}
 	if config.APIKey == "-DELETE-" {
 		data_config["$set"].(bson.M)["api_key"] = ""
 	} else if config.APIKey != "" {

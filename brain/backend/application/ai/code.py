@@ -768,40 +768,136 @@ class AgentCodeUsecase:
     # Environment synchronisation
     # ------------------------------------------------------------------
 
-    def ossync(self):
-        """Sync important env vars from Config to os.environ for subprocesses and agent SDK."""
+    @staticmethod
+    def _normalize_openrouter_anthropic_base_url(raw_url: str) -> str:
+        """Normalize OpenRouter base URL for Claude Agent SDK (Anthropic-compatible endpoint has no /v1 suffix)."""
+        clean = (raw_url or "").strip().rstrip("/")
+        if clean.lower().endswith("/api/v1"):
+            clean = clean[:-3]
+        return clean
 
+    def _resolve_worker_backend(self) -> dict[str, str]:
+        """Resolve active worker backend ('anthropic' | 'openrouter' | 'ollama'), model, and credentials."""
         anthropic_config = self.config.get_anthropic_config()
         ollama_config = self.config.get_ollama_config()
-        ollama_base_url = (ollama_config.base_url or '').strip()
+        openrouter_config = self.config.get_openrouter_config()
 
-        # Always clear first so stale env values cannot force Anthropic unexpectedly.
-        anthropic_env = {
-            'ANTHROPIC_BASE_URL': (anthropic_config.base_url or '').strip(),
-            'ANTHROPIC_AUTH_TOKEN': (anthropic_config.auth_token or '').strip(),
-            'ANTHROPIC_API_KEY': (anthropic_config.api_key or '').strip(),
-            'ANTHROPIC_MODEL': (anthropic_config.model or '').strip(),
+        try:
+            ai_config = self.config.get_agent_model_config()
+            code_slot = getattr(ai_config, "agent_code_model", None)
+        except Exception:
+            code_slot = None
+
+        code_provider = str(getattr(code_slot, "agent_provider", "") or "").strip().lower()
+        code_model = str(getattr(code_slot, "agent_model", "") or "").strip()
+        explicit_code_model = "" if (not code_model or code_model.lower() == "default") else code_model
+
+        global_provider = ""
+        try:
+            prov_cfg = self.config.get_provider_config()
+            global_provider = str(getattr(prov_cfg, "providers", "") or "").strip().lower()
+        except Exception:
+            global_provider = ""
+
+        anthropic_base_url = (anthropic_config.base_url or "").strip()
+        anthropic_api_key = (anthropic_config.api_key or "").strip()
+        anthropic_auth_token = (anthropic_config.auth_token or "").strip()
+        anthropic_model = (anthropic_config.model or "").strip()
+
+        ollama_base_url = (ollama_config.base_url or "").strip()
+        ollama_model = (ollama_config.model or "").strip()
+
+        openrouter_base_url = (openrouter_config.base_url or "").strip()
+        openrouter_api_key = (openrouter_config.api_key or "").strip()
+        openrouter_model = (openrouter_config.model or "").strip()
+
+        if code_provider in {"anthropic", "openrouter", "ollama"}:
+            backend = code_provider
+        elif anthropic_model:
+            backend = "anthropic"
+        elif global_provider == "openrouter":
+            backend = "openrouter"
+        else:
+            backend = "ollama"
+
+        if backend == "anthropic":
+            worker_model = explicit_code_model or anthropic_model
+        elif backend == "openrouter":
+            worker_model = explicit_code_model or openrouter_model
+        else:
+            worker_model = explicit_code_model or ollama_model
+
+        return {
+            "backend": backend,
+            "worker_model": worker_model,
+            "anthropic_base_url": anthropic_base_url,
+            "anthropic_api_key": anthropic_api_key,
+            "anthropic_auth_token": anthropic_auth_token,
+            "anthropic_model": anthropic_model,
+            "ollama_base_url": ollama_base_url,
+            "ollama_model": ollama_model,
+            "openrouter_base_url": openrouter_base_url,
+            "openrouter_anthropic_base_url": self._normalize_openrouter_anthropic_base_url(openrouter_base_url),
+            "openrouter_api_key": openrouter_api_key,
+            "openrouter_model": openrouter_model,
         }
-        for key in anthropic_env:
+
+    def ossync(self):
+        """Sync important env vars from Config to os.environ for subprocesses and Claude Agent SDK."""
+        resolved = self._resolve_worker_backend()
+        backend = resolved["backend"]
+
+        # Always clear first so stale env values cannot force the wrong backend.
+        for key in (
+            'ANTHROPIC_BASE_URL',
+            'ANTHROPIC_AUTH_TOKEN',
+            'ANTHROPIC_API_KEY',
+            'ANTHROPIC_MODEL',
+            'OPENROUTER_BASE_URL',
+            'OPENROUTER_API_KEY',
+            'OLLAMA_BASE_URL',
+        ):
             os.environ.pop(key, None)
 
-        for key, value in anthropic_env.items():
-            if value:
-                os.environ[key] = value
+        if resolved["ollama_base_url"]:
+            os.environ['OLLAMA_BASE_URL'] = resolved["ollama_base_url"]
+        if resolved["openrouter_base_url"]:
+            os.environ['OPENROUTER_BASE_URL'] = resolved["openrouter_base_url"]
+        if resolved["openrouter_api_key"]:
+            os.environ['OPENROUTER_API_KEY'] = resolved["openrouter_api_key"]
 
-        # Claude Agent SDK still expects Anthropic-compatible env vars even when
-        # the model/backend is served by Ollama.
-        anthropic_model = anthropic_env.get('ANTHROPIC_MODEL', '')
-        if not anthropic_model and ollama_base_url:
-            os.environ['ANTHROPIC_BASE_URL'] = ollama_base_url
-            compat_token = os.getenv('ANTHROPIC_AUTH_TOKEN') or os.getenv('ANTHROPIC_API_KEY') or 'ollama'
-            os.environ['ANTHROPIC_AUTH_TOKEN'] = compat_token
-            os.environ['ANTHROPIC_API_KEY'] = compat_token
-
-        if ollama_base_url:
-            os.environ['OLLAMA_BASE_URL'] = ollama_base_url
+        if backend == "openrouter":
+            # Per OpenRouter + Claude Agent SDK docs:
+            # - ANTHROPIC_BASE_URL points to https://openrouter.ai/api (without /v1)
+            # - ANTHROPIC_AUTH_TOKEN carries the OpenRouter API key
+            # - ANTHROPIC_API_KEY MUST be explicitly empty string "" so SDK uses Bearer auth
+            if resolved["openrouter_anthropic_base_url"]:
+                os.environ['ANTHROPIC_BASE_URL'] = resolved["openrouter_anthropic_base_url"]
+            if resolved["openrouter_api_key"]:
+                os.environ['ANTHROPIC_AUTH_TOKEN'] = resolved["openrouter_api_key"]
+            os.environ['ANTHROPIC_API_KEY'] = ''
+            if resolved["worker_model"]:
+                os.environ['ANTHROPIC_MODEL'] = resolved["worker_model"]
+        elif backend == "anthropic":
+            if resolved["anthropic_base_url"]:
+                os.environ['ANTHROPIC_BASE_URL'] = resolved["anthropic_base_url"]
+            if resolved["anthropic_auth_token"]:
+                os.environ['ANTHROPIC_AUTH_TOKEN'] = resolved["anthropic_auth_token"]
+            if resolved["anthropic_api_key"]:
+                os.environ['ANTHROPIC_API_KEY'] = resolved["anthropic_api_key"]
+            if resolved["worker_model"]:
+                os.environ['ANTHROPIC_MODEL'] = resolved["worker_model"]
         else:
-            os.environ.pop('OLLAMA_BASE_URL', None)
+            # Claude Agent SDK expects Anthropic-compatible env vars when serving via Ollama.
+            if resolved["ollama_base_url"]:
+                os.environ['ANTHROPIC_BASE_URL'] = resolved["ollama_base_url"]
+                compat_token = resolved["anthropic_auth_token"] or resolved["anthropic_api_key"] or 'ollama'
+                os.environ['ANTHROPIC_AUTH_TOKEN'] = compat_token
+                os.environ['ANTHROPIC_API_KEY'] = compat_token
+            if resolved["worker_model"]:
+                os.environ['ANTHROPIC_MODEL'] = resolved["worker_model"]
+
+        return resolved
 
     # ------------------------------------------------------------------
     # WhatsApp progress notifications
@@ -867,6 +963,7 @@ class AgentCodeUsecase:
             redacted,
         )
         redacted = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "sk-ant-[REDACTED]", redacted)
+        redacted = re.sub(r"sk-or-v1-[A-Za-z0-9_-]+", "sk-or-v1-[REDACTED]", redacted)
         redacted = re.sub(r"lsv2_[A-Za-z0-9_-]+", "lsv2_[REDACTED]", redacted)
         return redacted
 
@@ -904,39 +1001,60 @@ class AgentCodeUsecase:
         if not work_dir.strip():
             raise ValueError("[ERROR] No workspace provided for worker execution.")
 
-        anthropic_config = self.config.get_anthropic_config()
-        anthropic_model = (anthropic_config.model or '').strip()
-        anthropic_api_key = (anthropic_config.api_key or '').strip()
-        anthropic_auth_token = (anthropic_config.auth_token or '').strip()
+        resolved = self.ossync()
+        backend = resolved["backend"]
+        worker_model = resolved["worker_model"]
 
-        if anthropic_model:
-            if not anthropic_api_key and not anthropic_auth_token:
+        if backend == "anthropic":
+            if not worker_model:
+                raise ValueError(
+                    "[ERROR] Anthropic model is not configured. "
+                    "Set it with `/anthropic-config model <model>` or `/agent-model-config code anthropic <model>`."
+                )
+            if not resolved["anthropic_api_key"] and not resolved["anthropic_auth_token"]:
                 raise ValueError(
                     "Anthropic model is configured but no credential is set. "
-                    "Set API key/auth token with `/anthropic-config` or clear the Anthropic model to use Ollama."
+                    "Set API key/auth token with `/anthropic-config` or switch provider with `/agent-model-config code`."
                 )
-            worker_model = anthropic_model
             logger.info("Using Anthropic model for worker: %s", worker_model)
+        elif backend == "openrouter":
+            if not worker_model:
+                raise ValueError(
+                    "[ERROR] OpenRouter model is not configured. "
+                    "Set it with `/openrouter-config model <model>` or `/agent-model-config code openrouter <model>`."
+                )
+            if not resolved["openrouter_anthropic_base_url"]:
+                raise ValueError(
+                    "[ERROR] OpenRouter base URL is not configured. "
+                    "Please set it with `/openrouter-config base-url https://openrouter.ai/api`."
+                )
+            if not resolved["openrouter_api_key"]:
+                raise ValueError(
+                    "[ERROR] OpenRouter API key is not configured. "
+                    "Please set it with `/openrouter-config api-key <your_api_key>`."
+                )
+            logger.info(
+                "Using OpenRouter model for worker: %s (base_url=%s)",
+                worker_model,
+                resolved["openrouter_anthropic_base_url"],
+            )
         else:
-            ai_config =  self.config.get_agent_model_config()
-            ollama_config = self.config.get_ollama_config()
-            worker_model = ai_config.agent_code_model.agent_model if ai_config.agent_code_model.agent_provider != "default" else None
-            if worker_model is None:
-                ollama_model = (ollama_config.model or "").strip()
-                if ollama_model == "":
-                    raise ValueError("[ERROR] Ollama model not configured. Please set the Ollama model in the configuration. if you in bot, type `/ollama-config` FOR for using claude-agent-sdk using ollama or `/anthropic-config` for using Anthropic's API.")
-                else:
-                    worker_model = ollama_model
-
-            ollama_base_url = (ollama_config.base_url or '').strip()
-            if not ollama_base_url:
+            if not worker_model:
+                raise ValueError(
+                    "[ERROR] Ollama model not configured. Please set the Ollama model with `/ollama-config`, "
+                    "or configure OpenRouter with `/openrouter-config` + `/agent-model-config code openrouter <model>`, "
+                    "or Anthropic with `/anthropic-config`."
+                )
+            if not resolved["ollama_base_url"]:
                 raise ValueError(
                     "[ERROR] Ollama base URL is not configured. "
-                    "Please set it with `/ollama-config` before using Ollama fallback."
+                    "Please set it with `/ollama-config host <url>` before using Ollama."
                 )
-            os.environ['OLLAMA_BASE_URL'] = ollama_base_url
-                        
-            logger.info("Using Ollama model for worker: %s", worker_model)
+            logger.info(
+                "Using Ollama model for worker: %s (base_url=%s)",
+                worker_model,
+                resolved["ollama_base_url"],
+            )
         
         safe_work_dir = self.safe_worker_dir(task=prompt, work_dir=work_dir)
         skill_system_prompt, skill_add_dirs = self._build_worker_skill_context()

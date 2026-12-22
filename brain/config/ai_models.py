@@ -353,6 +353,7 @@ DEFAULT_NVIDIA_EMBED_MODEL = (os.getenv("NVIDIA_EMBED_MODEL") or "nvidia/nemotro
 
 class OpenRouterConfig(BaseModel):
     config_name: str = "openrouter"  # MongoDB document identifier
+    base_url: str = "https://openrouter.ai/api"
     api_key: str
     model: str
     
@@ -417,15 +418,25 @@ class AIModelConfigManager:
     
     def get_openrouter_config(self) -> OpenRouterConfig:
         config = self.collection.find_one({"config_name": "openrouter"})
+        default_base_url = (os.getenv("OPENROUTER_BASE_URL") or "https://openrouter.ai/api").strip()
         if config is None:
             config = OpenRouterConfig(
                 config_name="openrouter",
+                base_url=default_base_url,
                 api_key='',
                 model='openrouter/free'
             ).model_dump()
             self.collection.insert_one(config)
+        elif "base_url" not in config:
+            resolved_base_url = str(config.get("openrouter_base_url") or default_base_url).strip()
+            self.collection.update_one(
+                {"config_name": "openrouter"},
+                {"$set": {"base_url": resolved_base_url}},
+            )
+            config["base_url"] = resolved_base_url
         return OpenRouterConfig(
             config_name=config.get("config_name", "openrouter"),
+            base_url=str(config.get("base_url") if config.get("base_url") is not None else default_base_url).strip(),
             api_key=config.get("api_key", ""),
             model=config.get("model", "openrouter/free")
         )

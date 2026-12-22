@@ -1397,9 +1397,14 @@ func (h *Agents) OpenRouterConfig(args CommandArgs) {
 			"To set API key: `/openrouter-config api-key [your_api_key]`\n" +
 			"To delete API key: `/openrouter-config api-key delete`\n" +
 			"To set model: `/openrouter-config model [model_name]`\n" +
+			"To set Base URL: `/openrouter-config base-url [url]`\n" +
+			"To reset Base URL to default: `/openrouter-config base-url default`\n" +
+			"To delete Base URL: `/openrouter-config base-url delete`\n" +
 			"Example: `/openrouter-config api-key sk-xxxxxx`\n" +
+			"Example Base URL: `/openrouter-config base-url https://openrouter.ai/api`\n" +
 			"\n*See OpenRouter API documentation on*\n https://openrouter.ai/models" +
 			"\n*Current OpenRouter Config:*\n" +
+			fmt.Sprintf("- Base URL: %s\n", openrouter_config_info.BaseURL) +
 			fmt.Sprintf("- API Key: %s\n", pkg.MaskString(openrouter_config_info.APIKey, 4, 4)) +
 			fmt.Sprintf("- Model: %s\n", openrouter_config_info.Model)
 
@@ -1457,11 +1462,51 @@ func (h *Agents) OpenRouterConfig(args CommandArgs) {
 		return
 	}
 
+	if after, ok := strings.CutPrefix(configText, "base-url "); ok {
+		baseURL := strings.TrimSpace(after)
+		if baseURL == "" {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/openrouter-config base-url [url]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		switch strings.ToLower(baseURL) {
+		case "delete":
+			baseURL = "-DELETE-"
+		case "default":
+			baseURL = "https://openrouter.ai/api"
+		}
+		err := cfg_struct.UpdateOpenRouterConfig(cfg_struct.OpenRouterConfig{BaseURL: baseURL})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to set OpenRouter Base URL. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+
+		successMsg := fmt.Sprintf("OpenRouter Base URL has been updated to '%s'.", baseURL)
+		if baseURL == "-DELETE-" {
+			successMsg = "OpenRouter Base URL has been deleted."
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(successMsg),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
 	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 		Conversation: proto.String("Invalid config command. Usage:\n" +
 			"To set OpenRouter API key: `/openrouter-config api-key [your_api_key]`\n" +
 			"To delete API key: `/openrouter-config api-key delete`\n" +
-			"Example: `/openrouter-config api-key sk-xxxxxx`"),
+			"To set model: `/openrouter-config model [model_name]`\n" +
+			"To set Base URL: `/openrouter-config base-url [url]`\n" +
+			"Example: `/openrouter-config base-url https://openrouter.ai/api`"),
 	}); err != nil {
 		log.Printf("failed to send reply message: %v", err)
 	}
