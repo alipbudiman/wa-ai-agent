@@ -238,7 +238,8 @@ class MediaProcessingService:
         try:
             openai_cfg = self.config.get_openai_config()
             if openai_cfg and (openai_cfg.api_key or "").strip():
-                url = "https://api.openai.com/v1/audio/transcriptions"
+                openai_base = (getattr(openai_cfg, "base_url", "") or "https://api.openai.com/v1").strip().rstrip("/")
+                url = f"{openai_base}/audio/transcriptions"
                 headers = {"Authorization": f"Bearer {openai_cfg.api_key.strip()}"}
                 data = {"model": os.getenv("OPENAI_STT_MODEL", "whisper-1")}
                 if language:

@@ -165,18 +165,27 @@ class ResearchAgentUsecase:
                 agent_model_config = ai_config.research_model if ai_config.research_model.agent_provider != "default" else None
             else:
                 agent_model_config = None
-            llm = self.llm.LLM(reasoning=self._reasoning, providers=agent_model_config)
-            if structured_output is not None:
-                return llm.with_structured_output(structured_output)
-            return llm
+            return self.llm.LLM(
+                reasoning=self._reasoning,
+                providers=agent_model_config,
+                structured_output=structured_output,
+            )
         except Exception as e:
             logger.error(f"Error initializing LLM: {str(e)}. Retry count: {retry_count}")
             if "internal Server Error" in str(e).lower() and "status code: -1" in str(e).lower():
-                return self.llm.LLM(reasoning=self._reasoning, retry_count=retry_count + 1, set_default_on_error=True)
+                return self.__llm(
+                    max_retry=max_retry,
+                    retry_count=retry_count + 1,
+                    set_default_on_error=True,
+                    structured_output=structured_output,
+                )
             raise e
 
     def __active_research_provider(self) -> str:
         return minimax_helper.selected_provider(self.config, "research_model")
+
+    def __uses_nodecode_provider(self) -> bool:
+        return self.__active_research_provider() == "nodecode"
 
     def __uses_textual_tool_calls(self) -> bool:
         return self.__active_research_provider() == "minimax"
@@ -242,7 +251,7 @@ class ResearchAgentUsecase:
             if not isinstance(message, AIMessage):
                 continue
 
-            text = self.__content_to_text(message)
+            text = minimax_helper.strip_think(self.__content_to_text(message))
             if self.__looks_like_textual_tool_call(text):
                 continue
             if text:

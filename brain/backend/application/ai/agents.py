@@ -481,6 +481,45 @@ class ChatAgentUseCase:
     def __uses_minimax_provider(self) -> bool:
         return self.__active_agent_provider() == "minimax"
 
+    def __uses_nodecode_provider(self) -> bool:
+        return self.__active_agent_provider() == "nodecode"
+
+    def __active_llm_signature(self) -> str:
+        """Build a lightweight signature for active provider/model/base_url so cached bound LLMs refresh on config changes."""
+        provider = self.__active_agent_provider() or "default"
+        model = ""
+        base_url = ""
+        try:
+            ai_config = self.config.get_agent_model_config()
+            slot = getattr(ai_config, "agent_model", None)
+            if slot is not None:
+                raw_mod = str(getattr(slot, "agent_model", "") or "").strip()
+                if raw_mod and raw_mod.lower() != "default":
+                    model = raw_mod
+            if provider == "nodecode":
+                cfg = self.config.get_nodecode_config()
+                model = model or cfg.model
+                base_url = cfg.base_url
+            elif provider == "openai":
+                cfg = self.config.get_openai_config()
+                model = model or cfg.model
+                base_url = cfg.base_url
+            elif provider == "openrouter":
+                cfg = self.config.get_openrouter_config()
+                model = model or cfg.model
+                base_url = cfg.base_url
+            elif provider == "ollama":
+                cfg = self.config.get_ollama_config()
+                model = model or cfg.model
+                base_url = cfg.base_url
+            elif provider == "anthropic":
+                cfg = self.config.get_anthropic_config()
+                model = model or cfg.model
+                base_url = cfg.base_url
+        except Exception:
+            pass
+        return f"{provider}|{model}|{base_url}"
+
     def __content_to_text(self, content) -> str:
         """
         Normalize message/model content into plain text.
@@ -1255,8 +1294,13 @@ class ChatAgentUseCase:
             )
 
         try:
+            prompt_msg = (
+                SystemMessage(content=classifier_prompt)
+                if self.__uses_nodecode_provider() or self.__active_agent_provider() == "openai"
+                else AIMessage(content=classifier_prompt)
+            )
             classification = self.__llm(reasoning=self._reasoning).invoke([
-                AIMessage(content=classifier_prompt),
+                prompt_msg,
                 HumanMessage(content=recent_context),
             ])
 
@@ -1423,7 +1467,8 @@ class ChatAgentUseCase:
         actor = (state.get("actor") or sender) if state else ""
         custom_signature = self.tools_builder.catalog_signature(agent_type=MAIN_AGENT)
         scheduled_flag = "1" if (state and state.get("scheduled_turn")) else "0"
-        return f"{sender}:{actor}:{custom_signature}:sched={scheduled_flag}"
+        llm_sig = self.__active_llm_signature()
+        return f"{sender}:{actor}:{custom_signature}:sched={scheduled_flag}:llm={llm_sig}"
 
     def __get_tools(self, state: State | None = None) -> list:
         sender = state.get("sender", "") if state else ""

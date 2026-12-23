@@ -15,6 +15,7 @@ type Config struct {
 	// WhatsApp configuration for WhatsApp client and AI Agent
 	WhatsApp  cfg_struct.WhatsAppConfig
 	LangSmith cfg_struct.LangSmithConfig
+	NodeCode  cfg_struct.NodeCodeDynamicConfig
 
 	// application configuration
 	App cfg_struct.AppConfig
@@ -61,6 +62,24 @@ func Load() Config {
 			},
 			ProjectName: func() string {
 				return cfg_struct.LangSmithConfig{}.GetLangSmithConfig().ProjectName()
+			},
+		},
+
+		NodeCode: cfg_struct.NodeCodeDynamicConfig{
+			BaseURL: func() string {
+				return cfg_struct.GetNodeCodeConfig().BaseURL
+			},
+			APIKey: func() string {
+				return cfg_struct.GetNodeCodeConfig().APIKey
+			},
+			Model: func() string {
+				return cfg_struct.GetNodeCodeConfig().Model
+			},
+			ImgModel: func() string {
+				return cfg_struct.GetNodeCodeConfig().ImgModel
+			},
+			ImgQuality: func() string {
+				return cfg_struct.GetNodeCodeConfig().ImgQuality
 			},
 		},
 

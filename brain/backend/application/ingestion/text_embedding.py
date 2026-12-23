@@ -517,13 +517,16 @@ class DynamicOpenAIEmbeddings(Embeddings):
         config_loader: Optional[Callable[[], Any]] = None,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
+        base_url: Optional[str] = None,
     ):
         self._config_loader = config_loader
         self._explicit_api_key = (api_key or "").strip()
         self._explicit_model = (model or "").strip()
+        self._explicit_base_url = (base_url or "").strip()
         self._lock = threading.Lock()
         self._cached_key: str = ""
         self._cached_model: str = OPENAI_DEFAULT_MODEL
+        self._cached_base_url: str = ""
         self._cached_client: Optional[OpenAIEmbeddings] = None
         self._loaded_at: float = 0.0
 
@@ -532,16 +535,18 @@ class DynamicOpenAIEmbeddings(Embeddings):
             self._loaded_at = 0.0
             self._cached_client = None
 
-    def _resolve_settings(self) -> tuple[str, str]:
+    def _resolve_settings(self) -> tuple[str, str, str]:
         now = time.monotonic()
         with self._lock:
             if self._loaded_at > 0.0 and (now - self._loaded_at) < _CONFIG_TTL_S:
-                return self._cached_key, self._cached_model
+                return self._cached_key, self._cached_model, self._cached_base_url
 
         env_key = (os.getenv("OPENAI_API_KEY") or "").strip()
         env_model = (os.getenv("OPENAI_EMBED_MODEL") or "").strip()
+        env_base_url = (os.getenv("OPENAI_BASE_URL") or "").strip()
         db_key = ""
         db_model = ""
+        db_base_url = ""
         if self._config_loader is not None or not (self._explicit_api_key and self._explicit_model):
             cfg = self._config_loader() if self._config_loader else _safe_load_config()
             if cfg is not None:
@@ -549,6 +554,7 @@ class DynamicOpenAIEmbeddings(Embeddings):
                     oa = cfg.get_openai_config()
                     db_key = str(getattr(oa, "embed_api_key", "") or getattr(oa, "api_key", "") or "").strip()
                     db_model = str(getattr(oa, "embed_model", "") or "").strip()
+                    db_base_url = str(getattr(oa, "base_url", "") or "").strip()
                 except Exception as exc:
                     logger.debug("DynamicOpenAIEmbeddings: failed reading openai config: %s", exc)
                 try:
@@ -566,14 +572,16 @@ class DynamicOpenAIEmbeddings(Embeddings):
 
         key = self._explicit_api_key or db_key or env_key
         model = self._explicit_model or db_model or env_model or OPENAI_DEFAULT_MODEL
+        base_url = self._explicit_base_url or db_base_url or env_base_url
 
         with self._lock:
-            if key != self._cached_key or model != self._cached_model:
+            if key != self._cached_key or model != self._cached_model or base_url != self._cached_base_url:
                 self._cached_client = None
             self._cached_key = key
             self._cached_model = model
+            self._cached_base_url = base_url
             self._loaded_at = now
-        return key, model
+        return key, model, base_url
 
     @property
     def model(self) -> str:
@@ -586,11 +594,11 @@ class DynamicOpenAIEmbeddings(Embeddings):
     def is_configured(self, *, force: bool = False) -> bool:
         if force:
             self.invalidate_cache()
-        key, _ = self._resolve_settings()
+        key, _, _ = self._resolve_settings()
         return bool(key)
 
     def _get_client(self) -> OpenAIEmbeddings:
-        key, model = self._resolve_settings()
+        key, model, base_url = self._resolve_settings()
         if not key:
             raise TextEmbeddingError(
                 "OpenAI API key is not configured.",
@@ -599,7 +607,10 @@ class DynamicOpenAIEmbeddings(Embeddings):
             )
         with self._lock:
             if self._cached_client is None:
-                self._cached_client = OpenAIEmbeddings(model=model, api_key=key)
+                kwargs: dict[str, Any] = {"model": model, "api_key": key}
+                if base_url:
+                    kwargs["base_url"] = base_url
+                self._cached_client = OpenAIEmbeddings(**kwargs)
             return self._cached_client
 
     def _call_with_retry(self, fn_name: str, arg: Any) -> Any:

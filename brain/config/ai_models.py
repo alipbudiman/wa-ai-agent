@@ -113,6 +113,7 @@ _MODEL_CONTEXT_REGISTRY: list[tuple[str, int]] = [
     (r"llama-?3\.[123]|llama3\.[123]|llama-?4", 131_072),
     (r"llama-?3(?:-|:|$)", 8_192),
     (r"deepseek-(?:r1|v3|v4|chat|reasoner)", 131_072),
+    (r"nodecode-cyber|nodecode", 131_072),
     (r"nemotron|mistral-large|mistral-small|devstral|codestral", 131_072),
     (r"mixtral|mistral", 32_768),
     (r"glm-4|glm4|phi-4|phi4", 131_072),
@@ -124,6 +125,7 @@ _PROVIDER_DEFAULT_WINDOWS: dict[str, int] = {
     "openai": 128_000,
     "minimax": 204_800,
     "openrouter": 128_000,
+    "nodecode": 131_072,
     "nvidia": 128_000,
     "ollama": 32_768,
 }
@@ -392,12 +394,21 @@ class MinimaxConfig(BaseModel):
 
 class OpenAIConfig(BaseModel):
     config_name: str = "openai"  # MongoDB document identifier
+    base_url: str = "https://api.openai.com/v1"
     api_key: str
     img_model: str
     img_quality: str = "medium"
     model: str
     embed_api_key: str = ""
     embed_model: str = DEFAULT_OPENAI_EMBED_MODEL
+
+class NodeCodeConfig(BaseModel):
+    config_name: str = "nodecode"
+    base_url: str = "https://api.nodecode.ai"
+    img_model: str = "nodecode-image-v1"
+    img_quality: str = ""
+    api_key: str
+    model: str = "nodecode-cyber-v1"
 
 class AgentProvidersAndModel(BaseModel):
     agent_provider: str
@@ -552,9 +563,11 @@ class AIModelConfigManager:
     
     def get_openai_config(self) -> OpenAIConfig:
         config = self.collection.find_one({"config_name": "openai"})
+        default_base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip()
         if config is None:
             config = OpenAIConfig(
                 config_name="openai",
+                base_url=default_base_url,
                 api_key='',
                 model='gpt-5',
                 img_model='gpt-image-2-2026-04-21',
@@ -563,20 +576,54 @@ class AIModelConfigManager:
                 embed_model=DEFAULT_OPENAI_EMBED_MODEL,
             ).model_dump()
             self.collection.insert_one(config)
-        elif "embed_model" not in config:
-            self.collection.update_one(
-                {"config_name": "openai"},
-                {"$set": {"embed_model": DEFAULT_OPENAI_EMBED_MODEL, "embed_api_key": config.get("embed_api_key", "")}},
-            )
-            config["embed_model"] = DEFAULT_OPENAI_EMBED_MODEL
+        else:
+            updates: dict[str, Any] = {}
+            if "embed_model" not in config:
+                updates["embed_model"] = DEFAULT_OPENAI_EMBED_MODEL
+                updates["embed_api_key"] = config.get("embed_api_key", "")
+                config["embed_model"] = DEFAULT_OPENAI_EMBED_MODEL
+            if "base_url" not in config:
+                updates["base_url"] = default_base_url
+                config["base_url"] = default_base_url
+            if updates:
+                self.collection.update_one({"config_name": "openai"}, {"$set": updates})
         return OpenAIConfig(
             config_name=config.get("config_name", "openai"),
+            base_url=str(config.get("base_url") if config.get("base_url") is not None else default_base_url).strip(),
             api_key=config.get("api_key", ""),
             model=config.get("model", "gpt-5"),
             img_model=config.get("img_model", "gpt-image-2-2026-04-21"),
             img_quality=config.get("img_quality", "medium"),
             embed_api_key=str(config.get("embed_api_key") or "").strip(),
             embed_model=str(config.get("embed_model") or DEFAULT_OPENAI_EMBED_MODEL).strip(),
+        )
+    
+    def get_nodecode_config(self) -> NodeCodeConfig:
+        config = self.collection.find_one({"config_name": "nodecode"})
+        default_base_url = (os.getenv("NODECODE_BASE_URL") or "https://api.nodecode.ai").strip()
+        if config is None:
+            config = NodeCodeConfig(
+                config_name="nodecode",
+                base_url=default_base_url,
+                api_key='',
+                model='nodecode-cyber-v1',
+                img_model='nodecode-image-v1',
+                img_quality='medium'
+            ).model_dump()
+            self.collection.insert_one(config)
+        elif "base_url" not in config:
+            self.collection.update_one(
+                {"config_name": "nodecode"},
+                {"$set": {"base_url": default_base_url}},
+            )
+            config["base_url"] = default_base_url
+        return NodeCodeConfig(
+            config_name=config.get("config_name", "nodecode"),
+            base_url=str(config.get("base_url") if config.get("base_url") is not None else default_base_url).strip(),
+            api_key=config.get("api_key", ""),
+            model=config.get("model", "nodecode-cyber-v1"),
+            img_model=config.get("img_model", "nodecode-image-v1"),
+            img_quality=config.get("img_quality", "medium")
         )
 
     def get_agent_model_config(self) -> AgentConfigModels:
@@ -676,6 +723,8 @@ class AIModelConfigManager:
                 model = model or self.get_openrouter_config().model
             elif provider == "openai":
                 model = model or self.get_openai_config().model
+            elif provider == "nodecode":
+                model = model or self.get_nodecode_config().model
             elif provider == "anthropic":
                 model = model or self.get_anthropic_config().model or "claude-sonnet-4-5-20250929"
             elif provider == "google":

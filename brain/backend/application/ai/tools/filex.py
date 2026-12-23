@@ -229,7 +229,52 @@ class FileX:
         configured_img_quality = (openai_config.img_quality or "").strip()
         quality = configured_img_quality if configured_img_quality else "medium"
 
-        client = OpenAI(api_key=openai_config.api_key)
+        openai_base_url = (getattr(openai_config, "base_url", "") or "").strip()
+        client_kwargs = {"api_key": openai_config.api_key}
+        if openai_base_url:
+            client_kwargs["base_url"] = openai_base_url
+        client = OpenAI(**client_kwargs)
+        response = client.images.generate(
+            model=model,
+            prompt=prompt,
+            size="1536x1024",
+            quality=quality,
+            output_format="jpeg",
+        )
+
+        images = getattr(response, "data", None) or []
+        if not images:
+            raise Exception(f"No image returned by OpenAI API. Response: {response}")
+
+        image_base64 = getattr(images[0], "b64_json", None)
+        if not image_base64:
+            raise Exception(f"No base64 image returned by OpenAI API. Response: {response}")
+
+        with open(output_path, "wb") as f:
+            f.write(base64.b64decode(image_base64))
+
+        return output_path
+    
+    def __gen_image_by_nodecode_image(self, prompt:str, output_path: str):
+        """Generate image using Nodecode"""
+        nodecode_config = self.config.get_nodecode_config()
+        if nodecode_config.api_key == "":
+            raise Exception("Node Code Api Key not found. Please set it using /nodecode-config.")
+        try:
+            from openai import OpenAI
+        except ImportError as e:
+            raise Exception("OpenAI SDK not installed. Please install requirements.txt.") from e
+
+        configured_img_model = (nodecode_config.img_model or "").strip()
+        model = configured_img_model if configured_img_model else "gpt-image-2-2026-04-21"
+        configured_img_quality = (nodecode_config.img_quality or "").strip()
+        quality = configured_img_quality if configured_img_quality else "medium"
+
+        openai_base_url = (getattr(nodecode_config, "base_url", "") or "").strip()
+        client_kwargs = {"api_key": nodecode_config.api_key}
+        if openai_base_url:
+            client_kwargs["base_url"] = openai_base_url
+        client = OpenAI(**client_kwargs)
         response = client.images.generate(
             model=model,
             prompt=prompt,
@@ -295,6 +340,8 @@ class FileX:
                     methods.insert(0, ("Gemini", self.__gen_image_by_gemini))
                 if openai_config.api_key != "":
                     methods.insert(0, ("OpenAI GPT Image", self.__gen_image_by_gpt_image))
+                if self.config.get_nodecode_config().api_key != "":
+                    methods.insert(0, ("NodeCode Image", self.__gen_image_by_nodecode_image))
                 
                 if not methods:
                     error_msg = "No image generation methods available. Please configure at least one API key for OpenAI, Gemini, or Minimax."

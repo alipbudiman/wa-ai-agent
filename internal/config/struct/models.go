@@ -17,6 +17,7 @@ const (
 	GOOGLE_CONFIG_NAME     = "google"
 	MINIMAX_CONFIG_NAME    = "minimax"
 	OPEN_AI_CONFIG_NAME    = "openai"
+	NODECODE_CONFIG_NAME   = "nodecode"
 )
 
 type OllamaConfig struct {
@@ -65,11 +66,29 @@ type MinimaxConfig struct {
 
 type OpenAIConfig struct {
 	ConfigName string `bson:"config_name" json:"config_name"`
+	BaseURL    string `bson:"base_url" json:"base_url"`
 	APIKey     string `bson:"api_key" json:"api_key"`
 	Model      string `bson:"model" json:"model"`
 	ImgModel   string `bson:"img_model" json:"img_model"`
 	ImgQuality string `bson:"img_quality" json:"img_quality"`
 	EmbedModel string `bson:"embed_model" json:"embed_model"`
+}
+
+type NodeCodeConfig struct {
+	ConfigName string `bson:"config_name" json:"config_name"`
+	BaseURL    string `bson:"base_url" json:"base_url"`
+	APIKey     string `bson:"api_key" json:"api_key"`
+	Model      string `bson:"model" json:"model"`
+	ImgModel   string `bson:"img_model" json:"img_model"`
+	ImgQuality string `bson:"img_quality" json:"img_quality"`
+}
+
+type NodeCodeDynamicConfig struct {
+	BaseURL    func() string
+	APIKey     func() string
+	Model      func() string
+	ImgModel   func() string
+	ImgQuality func() string
 }
 
 func rawBSONMap(value any) (map[string]any, bool) {
@@ -522,6 +541,7 @@ func UpdateMinimaxConfig(config MinimaxConfig) error {
 func GetOpenAIConfig() OpenAIConfig {
 	default_config := OpenAIConfig{
 		ConfigName: OPEN_AI_CONFIG_NAME,
+		BaseURL:    Env("OPENAI_BASE_URL", "https://api.openai.com/v1"),
 		APIKey:     Env("OPENAI_API_KEY", ""),
 		Model:      Env("OPENAI_MODEL", "gpt-5"),
 		ImgModel:   Env("OPENAI_IMG_MODEL", "gpt-image-2-2026-04-21"),
@@ -539,6 +559,11 @@ func UpdateOpenAIConfig(config OpenAIConfig) error {
 		"$set": bson.M{},
 	}
 
+	if config.BaseURL == "-DELETE-" {
+		data_config["$set"].(bson.M)["base_url"] = ""
+	} else if config.BaseURL != "" {
+		data_config["$set"].(bson.M)["base_url"] = config.BaseURL
+	}
 	if config.APIKey == "-DELETE-" {
 		data_config["$set"].(bson.M)["api_key"] = ""
 	} else if config.APIKey != "" {
@@ -576,4 +601,69 @@ func UpdateOpenAIConfig(config OpenAIConfig) error {
 	}
 	return nil
 
+}
+
+func GetNodeCodeConfig() NodeCodeConfig {
+	default_config := NodeCodeConfig{
+		ConfigName: NODECODE_CONFIG_NAME,
+		BaseURL:    Env("NODECODE_BASE_URL", "https://api.nodecode.ai"),
+		APIKey:     Env("NODECODE_API_KEY", ""),
+		Model:      Env("NODECODE_MODEL", "nodecode-cyber-v1"),
+		ImgModel:   Env("NODECODE_IMG_MODEL", "nodecode-image-v1"),
+		ImgQuality: Env("NODECODE_IMG_QUALITY", ""),
+	}
+
+	filter := bson.M{"config_name": NODECODE_CONFIG_NAME}
+	return FindConfigWithDefaults(filter, default_config, "NodeCode")
+}
+
+func UpdateNodeCodeConfig(config NodeCodeConfig) error {
+	GetNodeCodeConfig()
+
+	data_config := bson.M{
+		"$set": bson.M{},
+	}
+
+	if config.BaseURL == "-DELETE-" {
+		data_config["$set"].(bson.M)["base_url"] = ""
+	} else if config.BaseURL != "" {
+		data_config["$set"].(bson.M)["base_url"] = config.BaseURL
+	}
+	if config.APIKey == "-DELETE-" {
+		data_config["$set"].(bson.M)["api_key"] = ""
+	} else if config.APIKey != "" {
+		data_config["$set"].(bson.M)["api_key"] = config.APIKey
+	}
+	if config.Model != "" {
+		data_config["$set"].(bson.M)["model"] = config.Model
+	}
+	if config.ImgModel != "" {
+		data_config["$set"].(bson.M)["img_model"] = config.ImgModel
+	}
+	if config.ImgQuality == "-DELETE-" {
+		data_config["$set"].(bson.M)["img_quality"] = ""
+	} else if config.ImgQuality != "" {
+		data_config["$set"].(bson.M)["img_quality"] = config.ImgQuality
+	}
+
+	if len(data_config["$set"].(bson.M)) == 0 {
+		return fmt.Errorf("no fields to update")
+	}
+
+	res, err := databases.MongoManager.UpdateOne(
+		Env("MONGODB_DB_ALIAS", "wa_ai_agent"),
+		Env("MONGODB_DB_NAME", "wa_ai_agent_db"),
+		BOT_CONFIG_COLLECTION_NAME,
+		bson.M{"config_name": NODECODE_CONFIG_NAME},
+		data_config,
+	)
+	if err != nil {
+		return err
+	}
+
+	if res.MatchedCount == 0 {
+		return fmt.Errorf("no document found to update")
+	}
+
+	return nil
 }

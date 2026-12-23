@@ -142,14 +142,41 @@ class AI:
                 openai_config = self.config.get_openai_config()
                 if not openai_config.api_key:
                     raise ValueError("OpenAI API key is required. Please set it in the configuration. if you in bot, type `/openai-config` to set it.")
-                llm = ChatOpenAI(
-                    api_key=openai_config.api_key,
-                    model=model if model else openai_config.model,
-                    temperature=temperature,
-                    reasoning={"effort": "medium", "summary": "auto"} if reasoning else None
-                )
+                openai_base_url = (openai_config.base_url or "").strip().rstrip("/")
+                is_official_openai = (not openai_base_url) or ("api.openai.com" in openai_base_url.lower())
+                openai_kwargs: dict[str, Any] = {
+                    "api_key": openai_config.api_key,
+                    "model": model if model else openai_config.model,
+                    "temperature": temperature,
+                }
+                if openai_base_url:
+                    openai_kwargs["base_url"] = openai_base_url
+                if reasoning and is_official_openai:
+                    openai_kwargs["reasoning"] = {"effort": "medium", "summary": "auto"}
+                llm = ChatOpenAI(**openai_kwargs)
                 if structured_output:
-                    llm = llm.with_structured_output(structured_output)
+                    if is_official_openai:
+                        llm = llm.with_structured_output(structured_output)
+                    else:
+                        llm = llm.with_structured_output(structured_output, method="function_calling")
+                return llm
+
+            case "nodecode":
+                nodecode_config = self.config.get_nodecode_config()
+                if not (nodecode_config.api_key or "").strip():
+                    raise ValueError("NodeCode API key is required. Please set it in the configuration. if you in bot, type `/nodecode-config` to set it.")
+                raw_base = (nodecode_config.base_url or "https://api.nodecode.ai").strip().rstrip("/")
+                nodecode_base_url = raw_base if raw_base.lower().endswith("/v1") else f"{raw_base}/v1"
+                nodecode_kwargs: dict[str, Any] = {
+                    "api_key": nodecode_config.api_key.strip(),
+                    "base_url": nodecode_base_url,
+                    "model": model if model else nodecode_config.model,
+                }
+                if temperature is not None:
+                    nodecode_kwargs["temperature"] = temperature
+                llm = ChatOpenAI(**nodecode_kwargs)
+                if structured_output:
+                    llm = llm.with_structured_output(structured_output, method="function_calling")
                 return llm
             case _:
                 raise ValueError(f"Unsupported provider configuration: {providers}. Please check the 'providers' field in the database. if you in bot, type `/select-providers` to set it.")

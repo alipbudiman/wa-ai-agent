@@ -195,6 +195,12 @@ func RegisteredCommands() CommandCollection {
 			Command:     "/openai-config",
 			Function:    (*Agents).OpenAIConfig,
 		},
+		NodeCodeConfig: CommandInfo{
+			Name:        "NodeCode Config",
+			Description: "Configure NodeCode LLM provider settings.",
+			Command:     "/nodecode-config",
+			Function:    (*Agents).NodeCodeConfig,
+		},
 		TavilyConfig: CommandInfo{
 			Name:        "Tavily Config",
 			Description: "Configure Tavily web search settings.",
@@ -536,6 +542,7 @@ func (c CommandCollection) All() []CommandInfo {
 		c.GoogleConfig,
 		c.MinimaxConfig,
 		c.OpenAIConfig,
+		c.NodeCodeConfig,
 		c.TavilyConfig,
 		c.LangSmithConfig,
 		c.GinServerConfig,
@@ -969,7 +976,7 @@ func (h *Agents) SelectAIProvider(args CommandArgs) {
 	list_providers, err := h.chatCompleter.GetAIDataStatus(context.Background())
 	if err != nil {
 		list_providers = &ports.AIDataStatus{
-			ListAIProviders: []string{"ollama", "openrouter", "nvidia", "anthropic", "google"},
+			ListAIProviders: []string{"ollama", "openrouter", "nvidia", "anthropic", "google", "minimax", "openai", "nodecode"},
 		}
 		log.Printf("failed to get AI providers: %v", err)
 	}
@@ -2070,15 +2077,20 @@ func (h *Agents) OpenAIConfig(args CommandArgs) {
 	if configText == "" {
 		openai_config_info := cfg_struct.GetOpenAIConfig()
 		config_help := "OpenAI Config Command Usage:\n" +
+			"To set Base URL: `/openai-config base-url [url]`\n" +
+			"To reset Base URL to default: `/openai-config base-url default`\n" +
+			"To delete Base URL: `/openai-config base-url delete`\n" +
 			"To set API Key: `/openai-config api-key [api_key]`\n" +
 			"To delete API Key: `/openai-config api-key delete`\n" +
 			"To set Model: `/openai-config model [model]`\n" +
 			"To set Image Model: `/openai-config img-model [img_model]`\n" +
 			"To set Image Quality: `/openai-config img-quality [low|medium|high|auto]`\n" +
 			"To set Embed Model: `/openai-config embed-model [embed_model]`\n" +
+			"Example: `/openai-config base-url https://api.openai.com/v1`\n" +
 			"Example: `/openai-config model gpt-5`\n" +
 			"Example embed: `/openai-config embed-model text-embedding-3-small`\n\n" +
 			"*Current OpenAI Config:*\n" +
+			fmt.Sprintf("- Base URL: %s\n", openai_config_info.BaseURL) +
 			fmt.Sprintf("- API Key: %s\n", pkg.MaskString(openai_config_info.APIKey, 4, 4)) +
 			fmt.Sprintf("- Model: %s\n", openai_config_info.Model) +
 			fmt.Sprintf("- Image Model: %s\n", openai_config_info.ImgModel) +
@@ -2086,6 +2098,46 @@ func (h *Agents) OpenAIConfig(args CommandArgs) {
 			fmt.Sprintf("- Embed Model: %s\n", openai_config_info.EmbedModel)
 		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 			Conversation: proto.String(config_help),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
+	if after, ok := strings.CutPrefix(configText, "base-url "); ok {
+		baseURL := strings.TrimSpace(after)
+		if baseURL == "" {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/openai-config base-url [url]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		switch strings.ToLower(baseURL) {
+		case "delete":
+			baseURL = "-DELETE-"
+		case "default":
+			baseURL = "https://api.openai.com/v1"
+		}
+		err := cfg_struct.UpdateOpenAIConfig(cfg_struct.OpenAIConfig{
+			BaseURL: baseURL,
+		})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to update OpenAI Base URL. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+
+		successMsg := fmt.Sprintf("OpenAI Base URL has been updated to '%s'.", baseURL)
+		if baseURL == "-DELETE-" {
+			successMsg = "OpenAI Base URL has been deleted."
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(successMsg),
 		}); err != nil {
 			log.Printf("failed to send reply message: %v", err)
 		}
@@ -2264,12 +2316,224 @@ func (h *Agents) OpenAIConfig(args CommandArgs) {
 
 	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
 		Conversation: proto.String("Invalid OpenAI config command. Usage:\n" +
+			"To set Base URL: `/openai-config base-url [url]`\n" +
+			"To reset Base URL: `/openai-config base-url default`\n" +
+			"To delete Base URL: `/openai-config base-url delete`\n" +
 			"To set API Key: `/openai-config api-key [api_key]`\n" +
 			"To delete API Key: `/openai-config api-key delete`\n" +
 			"To set Model: `/openai-config model [model]`\n" +
 			"To set Image Model: `/openai-config img-model [img_model]`\n" +
 			"To set Image Quality: `/openai-config img-quality [low|medium|high|auto]`\n" +
 			"To set Embed Model: `/openai-config embed-model [embed_model]`"),
+	}); err != nil {
+		log.Printf("failed to send reply message: %v", err)
+	}
+}
+
+func (h *Agents) NodeCodeConfig(args CommandArgs) {
+	cmd := RegisteredCommands().NodeCodeConfig
+	configText := strings.TrimSpace(strings.TrimPrefix(args.Text, cmd.Command))
+
+	if configText == "" {
+		nodecodeInfo := cfg_struct.GetNodeCodeConfig()
+		configHelp := "NodeCode Config Command Usage:\n" +
+			"To set Base URL: `/nodecode-config base-url [url]`\n" +
+			"To reset Base URL to default: `/nodecode-config base-url default`\n" +
+			"To delete Base URL: `/nodecode-config base-url delete`\n" +
+			"To set API Key: `/nodecode-config api-key [your_api_key]`\n" +
+			"To delete API Key: `/nodecode-config api-key delete`\n" +
+			"To set Model: `/nodecode-config model [model_name]`\n" +
+			"To set Image Model: `/nodecode-config img-model [img_model]`\n" +
+			"To set Image Quality: `/nodecode-config img-quality [low|medium|high|auto|delete]`\n" +
+			"Example Base URL: `/nodecode-config base-url https://api.nodecode.ai`\n" +
+			"Example Model: `/nodecode-config model nodecode-cyber-v1`\n\n" +
+			"*Current NodeCode Config:*\n" +
+			fmt.Sprintf("- Base URL: %s\n", nodecodeInfo.BaseURL) +
+			fmt.Sprintf("- API Key: %s\n", pkg.MaskString(nodecodeInfo.APIKey, 4, 4)) +
+			fmt.Sprintf("- Model: %s\n", nodecodeInfo.Model) +
+			fmt.Sprintf("- Image Model: %s\n", nodecodeInfo.ImgModel) +
+			fmt.Sprintf("- Image Quality: %s\n", nodecodeInfo.ImgQuality)
+
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(configHelp),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
+	if after, ok := strings.CutPrefix(configText, "api-key "); ok {
+		apiKey := strings.TrimSpace(after)
+		if apiKey == "" {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/nodecode-config api-key [your_api_key]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		if strings.ToLower(apiKey) == "delete" {
+			apiKey = "-DELETE-"
+		}
+		err := cfg_struct.UpdateNodeCodeConfig(cfg_struct.NodeCodeConfig{APIKey: apiKey})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to set NodeCode API key. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+
+		successMsg := "NodeCode API key has been updated."
+		if apiKey == "-DELETE-" {
+			successMsg = "NodeCode API key has been deleted."
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(successMsg),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
+	if after, ok := strings.CutPrefix(configText, "model "); ok {
+		model := strings.TrimSpace(after)
+		if model == "" {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/nodecode-config model [model_name]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		err := cfg_struct.UpdateNodeCodeConfig(cfg_struct.NodeCodeConfig{Model: model})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to set NodeCode model. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(h.appendAutoAdjustedContextSummary(fmt.Sprintf("NodeCode model has been updated to '%s'.", model))),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
+	if after, ok := strings.CutPrefix(configText, "base-url "); ok {
+		baseURL := strings.TrimSpace(after)
+		if baseURL == "" {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/nodecode-config base-url [url]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		switch strings.ToLower(baseURL) {
+		case "delete":
+			baseURL = "-DELETE-"
+		case "default":
+			baseURL = "https://api.nodecode.ai"
+		}
+		err := cfg_struct.UpdateNodeCodeConfig(cfg_struct.NodeCodeConfig{BaseURL: baseURL})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to set NodeCode Base URL. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+
+		successMsg := fmt.Sprintf("NodeCode Base URL has been updated to '%s'.", baseURL)
+		if baseURL == "-DELETE-" {
+			successMsg = "NodeCode Base URL has been deleted."
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(successMsg),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
+	if after, ok := strings.CutPrefix(configText, "img-model "); ok {
+		imgModel := strings.TrimSpace(after)
+		if imgModel == "" {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid command format. Usage: `/nodecode-config img-model [img_model]`"),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		err := cfg_struct.UpdateNodeCodeConfig(cfg_struct.NodeCodeConfig{ImgModel: imgModel})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to set NodeCode image model. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(fmt.Sprintf("NodeCode image model has been updated to '%s'.", imgModel)),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
+	if after, ok := strings.CutPrefix(configText, "img-quality "); ok {
+		imgQuality := strings.ToLower(strings.TrimSpace(after))
+		switch imgQuality {
+		case "low", "medium", "high", "auto":
+		case "delete":
+			imgQuality = "-DELETE-"
+		default:
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String("Invalid image quality. Use one of: low, medium, high, auto, delete."),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		err := cfg_struct.UpdateNodeCodeConfig(cfg_struct.NodeCodeConfig{ImgQuality: imgQuality})
+		if err != nil {
+			if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+				Conversation: proto.String(fmt.Sprintf("Failed to set NodeCode image quality. Error Detail: %s", err.Error())),
+			}); err != nil {
+				log.Printf("failed to send reply message: %v", err)
+			}
+			return
+		}
+		successMsg := fmt.Sprintf("NodeCode image quality has been updated to '%s'.", imgQuality)
+		if imgQuality == "-DELETE-" {
+			successMsg = "NodeCode image quality has been cleared."
+		}
+		if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+			Conversation: proto.String(successMsg),
+		}); err != nil {
+			log.Printf("failed to send reply message: %v", err)
+		}
+		return
+	}
+
+	if err := h.waclient.SendText(context.Background(), args.Evt.Info.Chat.String(), &waE2E.Message{
+		Conversation: proto.String("Invalid NodeCode config command. Usage:\n" +
+			"To set Base URL: `/nodecode-config base-url [url]`\n" +
+			"To reset Base URL: `/nodecode-config base-url default`\n" +
+			"To delete Base URL: `/nodecode-config base-url delete`\n" +
+			"To set API Key: `/nodecode-config api-key [your_api_key]`\n" +
+			"To delete API Key: `/nodecode-config api-key delete`\n" +
+			"To set Model: `/nodecode-config model [model_name]`\n" +
+			"To set Image Model: `/nodecode-config img-model [img_model]`\n" +
+			"To set Image Quality: `/nodecode-config img-quality [low|medium|high|auto|delete]`"),
 	}); err != nil {
 		log.Printf("failed to send reply message: %v", err)
 	}
@@ -2754,7 +3018,7 @@ func (h *Agents) AgentModelUpdateConfig(args CommandArgs) {
 	list_providers, err := h.chatCompleter.GetAIDataStatus(context.Background())
 	if err != nil {
 		list_providers = &ports.AIDataStatus{
-			ListAIProviders: []string{"ollama", "openrouter", "nvidia", "anthropic", "google"},
+			ListAIProviders: []string{"ollama", "openrouter", "nvidia", "anthropic", "google", "minimax", "openai", "nodecode"},
 		}
 		log.Printf("failed to get AI providers: %v", err)
 	}

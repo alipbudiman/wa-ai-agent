@@ -776,11 +776,20 @@ class AgentCodeUsecase:
             clean = clean[:-3]
         return clean
 
+    @staticmethod
+    def _normalize_nodecode_anthropic_base_url(raw_url: str) -> str:
+        """Normalize NodeCode base URL for Claude Agent SDK (Anthropic Messages endpoint sits at root, no /v1 suffix)."""
+        clean = (raw_url or "").strip().rstrip("/")
+        if clean.lower().endswith("/v1"):
+            clean = clean[:-3]
+        return clean
+
     def _resolve_worker_backend(self) -> dict[str, str]:
-        """Resolve active worker backend ('anthropic' | 'openrouter' | 'ollama'), model, and credentials."""
+        """Resolve active worker backend ('anthropic' | 'openrouter' | 'nodecode' | 'ollama'), model, and credentials."""
         anthropic_config = self.config.get_anthropic_config()
         ollama_config = self.config.get_ollama_config()
         openrouter_config = self.config.get_openrouter_config()
+        nodecode_config = self.config.get_nodecode_config()
 
         try:
             ai_config = self.config.get_agent_model_config()
@@ -811,12 +820,18 @@ class AgentCodeUsecase:
         openrouter_api_key = (openrouter_config.api_key or "").strip()
         openrouter_model = (openrouter_config.model or "").strip()
 
-        if code_provider in {"anthropic", "openrouter", "ollama"}:
+        nodecode_base_url = (nodecode_config.base_url or "").strip()
+        nodecode_api_key = (nodecode_config.api_key or "").strip()
+        nodecode_model = (nodecode_config.model or "").strip()
+
+        if code_provider in {"anthropic", "openrouter", "ollama", "nodecode"}:
             backend = code_provider
         elif anthropic_model:
             backend = "anthropic"
         elif global_provider == "openrouter":
             backend = "openrouter"
+        elif global_provider == "nodecode":
+            backend = "nodecode"
         else:
             backend = "ollama"
 
@@ -824,6 +839,8 @@ class AgentCodeUsecase:
             worker_model = explicit_code_model or anthropic_model
         elif backend == "openrouter":
             worker_model = explicit_code_model or openrouter_model
+        elif backend == "nodecode":
+            worker_model = explicit_code_model or nodecode_model
         else:
             worker_model = explicit_code_model or ollama_model
 
@@ -840,6 +857,10 @@ class AgentCodeUsecase:
             "openrouter_anthropic_base_url": self._normalize_openrouter_anthropic_base_url(openrouter_base_url),
             "openrouter_api_key": openrouter_api_key,
             "openrouter_model": openrouter_model,
+            "nodecode_base_url": nodecode_base_url,
+            "nodecode_anthropic_base_url": self._normalize_nodecode_anthropic_base_url(nodecode_base_url),
+            "nodecode_api_key": nodecode_api_key,
+            "nodecode_model": nodecode_model,
         }
 
     def ossync(self):
@@ -856,6 +877,9 @@ class AgentCodeUsecase:
             'OPENROUTER_BASE_URL',
             'OPENROUTER_API_KEY',
             'OLLAMA_BASE_URL',
+            'OLLAMA_MODEL',
+            'NODECODE_BASE_URL',
+            'NODECODE_API_KEY'
         ):
             os.environ.pop(key, None)
 
@@ -865,6 +889,10 @@ class AgentCodeUsecase:
             os.environ['OPENROUTER_BASE_URL'] = resolved["openrouter_base_url"]
         if resolved["openrouter_api_key"]:
             os.environ['OPENROUTER_API_KEY'] = resolved["openrouter_api_key"]
+        if resolved["nodecode_base_url"]:
+            os.environ['NODECODE_BASE_URL'] = resolved["nodecode_base_url"]
+        if resolved["nodecode_api_key"]:
+            os.environ['NODECODE_API_KEY'] = resolved["nodecode_api_key"]
 
         if backend == "openrouter":
             # Per OpenRouter + Claude Agent SDK docs:
@@ -885,6 +913,17 @@ class AgentCodeUsecase:
                 os.environ['ANTHROPIC_AUTH_TOKEN'] = resolved["anthropic_auth_token"]
             if resolved["anthropic_api_key"]:
                 os.environ['ANTHROPIC_API_KEY'] = resolved["anthropic_api_key"]
+            if resolved["worker_model"]:
+                os.environ['ANTHROPIC_MODEL'] = resolved["worker_model"]
+        elif backend == "nodecode":
+            # NodeCode supports Anthropic Messages API at root (https://api.nodecode.ai/v1/messages).
+            # ANTHROPIC_BASE_URL must NOT carry /v1, ANTHROPIC_AUTH_TOKEN carries the key,
+            # and ANTHROPIC_API_KEY must be explicitly empty string "".
+            if resolved["nodecode_anthropic_base_url"]:
+                os.environ['ANTHROPIC_BASE_URL'] = resolved["nodecode_anthropic_base_url"]
+            if resolved["nodecode_api_key"]:
+                os.environ['ANTHROPIC_AUTH_TOKEN'] = resolved["nodecode_api_key"]
+            os.environ['ANTHROPIC_API_KEY'] = ''
             if resolved["worker_model"]:
                 os.environ['ANTHROPIC_MODEL'] = resolved["worker_model"]
         else:
@@ -1038,11 +1077,33 @@ class AgentCodeUsecase:
                 worker_model,
                 resolved["openrouter_anthropic_base_url"],
             )
+        elif backend == "nodecode":
+            if not worker_model:
+                raise ValueError(
+                    "[ERROR] NodeCode model is not configured. "
+                    "Set it with `/nodecode-config model <model>` or `/agent-model-config code nodecode <model>`."
+                )
+            if not resolved["nodecode_anthropic_base_url"]:
+                raise ValueError(
+                    "[ERROR] NodeCode base URL is not configured. "
+                    "Please set it with `/nodecode-config base-url https://api.nodecode.ai`."
+                )
+            if not resolved["nodecode_api_key"]:
+                raise ValueError(
+                    "[ERROR] NodeCode API key is not configured. "
+                    "Please set it with `/nodecode-config api-key <your_api_key>`."
+                )
+            logger.info(
+                "Using NodeCode model for worker: %s (base_url=%s)",
+                worker_model,
+                resolved["nodecode_anthropic_base_url"],
+            )
         else:
             if not worker_model:
                 raise ValueError(
                     "[ERROR] Ollama model not configured. Please set the Ollama model with `/ollama-config`, "
                     "or configure OpenRouter with `/openrouter-config` + `/agent-model-config code openrouter <model>`, "
+                    "or NodeCode with `/nodecode-config` + `/agent-model-config code nodecode <model>`, "
                     "or Anthropic with `/anthropic-config`."
                 )
             if not resolved["ollama_base_url"]:

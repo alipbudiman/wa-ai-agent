@@ -60,6 +60,7 @@ type CommandCollection struct {
 	GoogleConfig             CommandInfo
 	MinimaxConfig            CommandInfo
 	OpenAIConfig             CommandInfo
+	NodeCodeConfig           CommandInfo
 	TavilyConfig             CommandInfo
 	LangSmithConfig          CommandInfo
 	GinServerConfig          CommandInfo
